@@ -550,7 +550,7 @@ pub fn open_path(path: &std::path::Path) -> Result<(), WinError> {
 fn dump_replay() {
     match crate::replay::dump() {
         Ok(result) if result.skipped_password => {
-            crate::log_line!("replay: password field - dump refused");
+            crate::log_line!("replay: focus not proven safe - dump refused");
         }
         Ok(result) if result.skipped_disabled => {
             crate::log_line!("replay: debug_log is off - dump refused");

@@ -56,6 +56,9 @@ pub struct KeyEventInfo {
     pub extra: usize,
     pub mods: u8,
     pub layout: usize,
+    /// EN: True only when debug logging is on and the callback-time focus is proven Safe (A1/H6).
+    /// VI: Chỉ đúng khi debug log bật và focus lúc callback được chứng minh Safe (A1/H6).
+    pub key_log_safe: bool,
 }
 
 /// EN: Policy callback for one key; receives raw diagnostics for logging and deferred replay.
@@ -271,6 +274,61 @@ fn store_last(vk: u32, ch: u32) {
     LAST_KEY.store((u64::from(vk) << 32) | u64::from(ch), Ordering::Relaxed);
 }
 
+/// EN: Clear `LAST_KEY`, `LAST_KIND` and `LAST_SKIP` so no old/unsafe key content can leak later
+/// EN: (A1/H6). Used for unsafe events, debug-off keys and self-injected events.
+/// VI: Xoá `LAST_KEY`, `LAST_KIND` và `LAST_SKIP` để không rò nội dung phím cũ/không an toàn về sau
+/// VI: (A1/H6). Dùng cho sự kiện không an toàn, phím lúc debug tắt và sự kiện tự inject.
+fn clear_last_key() {
+    // EN: Clear the packed key first: a concurrent heartbeat can never pair new content with
+    // EN: an old kind after the key is zeroed.
+    // VI: Xoá phím đóng gói trước: heartbeat chạy song song không thể ghép nội dung mới với
+    // VI: kind cũ sau khi phím đã về 0.
+    LAST_KEY.store(0, Ordering::Relaxed);
+    LAST_KIND.store(KIND_NONE, Ordering::Relaxed);
+    LAST_SKIP.store(0, Ordering::Relaxed);
+}
+
+/// EN: Publish `LAST_KEY/LAST_KIND` only for a debug-on event proven Safe at callback time;
+/// EN: any other event clears the snapshot (H6/A1).
+/// VI: Chỉ công bố `LAST_KEY/LAST_KIND` cho sự kiện debug bật đã được chứng minh Safe lúc callback;
+/// VI: mọi sự kiện khác xoá ảnh chụp (H6/A1).
+fn publish_last_key(debug: bool, key_log_safe: bool, vk: u32, ch: u32, swallowed: bool) {
+    if debug && key_log_safe {
+        store_last(vk, ch);
+        LAST_KIND.store(
+            if swallowed { KIND_SWALLOW } else { KIND_PASS },
+            Ordering::Relaxed,
+        );
+    } else {
+        clear_last_key();
+    }
+}
+
+/// EN: Handle an event injected by uvi itself: count the skip and refresh `LAST_SKIP` only after a
+/// EN: previously stored safe user event. It never writes `LAST_KEY/LAST_KIND`, so a self-injected
+/// EN: key cannot overwrite the last user key with generated content. With debug off it clears
+/// EN: the snapshot instead (A1/H6).
+/// VI: Xử lý sự kiện do chính uvi inject: đếm skip và chỉ cập nhật `LAST_SKIP` sau một sự kiện
+/// VI: người dùng an toàn đã được lưu trước đó. Không bao giờ ghi `LAST_KEY/LAST_KIND` nên phím tự
+/// VI: inject không thể ghi đè phím người dùng cuối bằng nội dung do mình sinh. Khi debug tắt thì
+/// VI: xoá ảnh chụp (A1/H6).
+fn note_injected_skip(debug: bool, vk: u32, flags: u32) {
+    SKIPPED.fetch_add(1, Ordering::Relaxed);
+    if !debug {
+        clear_last_key();
+        return;
+    }
+    if LAST_KIND.load(Ordering::Relaxed) == KIND_NONE {
+        // EN: No stored safe user key: drop any injected-output vk so a password output cannot
+        // EN: reappear in a later safe heartbeat.
+        // VI: Chưa có phím người dùng an toàn nào được lưu: bỏ vk output đã inject để output mật
+        // VI: khẩu không thể xuất hiện lại ở nhịp tim an toàn sau này.
+        LAST_SKIP.store(0, Ordering::Relaxed);
+    } else {
+        LAST_SKIP.store((u64::from(vk) << 32) | u64::from(flags), Ordering::Relaxed);
+    }
+}
+
 /// Phím gần nhất: `(vk, char, kind)`.
 pub fn last_key() -> (u32, u32, u8) {
     let packed = LAST_KEY.load(Ordering::Relaxed);
@@ -388,6 +446,9 @@ pub fn log_heartbeat() {
     // EN: Heartbeat output is debug-only; skip foreground inspection when logging is off (B7).
     // VI: Nhịp tim chỉ để chẩn đoán; bỏ qua kiểm tra foreground khi tắt log (B7).
     if !crate::log::is_debug() {
+        // EN: Never keep a key snapshot that was captured while debug logging was on.
+        // VI: Không giữ ảnh chụp phím đã bắt khi debug log còn bật.
+        clear_last_key();
         return;
     }
     let stats = stats();
@@ -397,17 +458,17 @@ pub fn log_heartbeat() {
     let outbox_fallbacks = outbox_full_fallbacks();
     let defer_fallbacks = DEFER_FALLBACKS.load(Ordering::Relaxed);
 
-    // EN: H6 (R13): in a password field never log key details (no VK); checked here on the
-    // message thread, outside the callback (R12).
-    // VI: H6 (R13): ở ô mật khẩu không bao giờ ghi chi tiết phím (kể cả VK); kiểm tra ở
-    // message thread, ngoài callback (R12).
+    // EN: H6 (R13/A1): never log key details unless the current focus is proven Safe; Password
+    // EN: and Unknown both take the masked branch. Checked on the message thread (R12).
+    // VI: H6 (R13/A1): không bao giờ ghi chi tiết phím trừ khi focus hiện tại được chứng minh Safe;
+    // VI: cả Password lẫn Unknown đều đi nhánh che. Kiểm tra ở message thread (R12).
     let (fg, focus_changed) = crate::focus::observe_foreground();
-    if fg.password {
+    if !fg.key_log_safe {
         crate::log_debug!(
             "heartbeat: calls={} swallow={} skipped={} outputs={} log_drops={log_drops} \
              outbox_fallbacks={outbox_fallbacks} defer_fallbacks={defer_fallbacks} · \
              send ok={sent} blocked={blocked} · callback us={} max={} · win={:?} · \
-             password_field=true key_details=hidden",
+             focus_safe=false key_details=hidden",
             stats.calls,
             stats.swallowed,
             stats.skipped,
@@ -501,13 +562,20 @@ unsafe extern "system" fn kb_proc(code: i32, wp: fnd::WPARAM, lp: fnd::LPARAM) -
     let started = Instant::now();
     let swallow = if let Ok(swallowed) = std::panic::catch_unwind(|| {
         let Some(translated) = crate::input::translate(vk, scan, flags, extra) else {
-            SKIPPED.fetch_add(1, Ordering::Relaxed);
-            LAST_SKIP.store((u64::from(vk) << 32) | u64::from(flags), Ordering::Relaxed);
-            store_last(vk, 0);
-            LAST_KIND.store(KIND_INJECTED, Ordering::Relaxed);
+            // EN: uvi's own injected event: never publish its generated key as LAST_KEY and never
+            // EN: run the focus check for it. Debug-off events clear the snapshot (A1/H6).
+            // VI: Sự kiện do chính uvi inject: không bao giờ công bố phím sinh ra vào LAST_KEY và
+            // VI: không kiểm tra focus cho nó. Sự kiện lúc debug tắt xoá ảnh chụp (A1/H6).
+            note_injected_skip(crate::log::is_debug(), vk, flags);
             return false;
         };
         let ev = translated.event;
+        let debug = crate::log::is_debug();
+        // EN: A1: only read Win32 focus while debug logging is on, once per event, and pass the
+        // EN: proof of safety to the app. Debug off short-circuits the Win32 check.
+        // VI: A1: chỉ đọc focus Win32 khi debug log bật, một lần cho mỗi sự kiện, và truyền bằng
+        // VI: chứng an toàn sang app. Debug tắt thì bỏ qua hẳn phép kiểm tra Win32.
+        let key_log_safe = debug && crate::focus::foreground_privacy().is_safe();
         let key_info = KeyEventInfo {
             vk,
             scan,
@@ -516,13 +584,13 @@ unsafe extern "system" fn kb_proc(code: i32, wp: fnd::WPARAM, lp: fnd::LPARAM) -
             extra,
             mods: translated.mods,
             layout: translated.layout,
+            key_log_safe,
         };
         CALLS.fetch_add(1, Ordering::Relaxed);
         let ch = match ev.key {
             Key::Char(c) => c as u32,
             _ => 0,
         };
-        store_last(vk, ch);
         let swallowed = CALLBACK.get().is_some_and(|cb| match cb(ev, key_info) {
             KeyAction::Pass => false,
             KeyAction::Swallow => true,
@@ -530,10 +598,11 @@ unsafe extern "system" fn kb_proc(code: i32, wp: fnd::WPARAM, lp: fnd::LPARAM) -
             // VI: Chỉ nuốt nếu phím gốc vào được outbox; không thì cho đi xuyên (B8).
             KeyAction::Defer => defer_raw_key(vk, scan, flags),
         });
-        LAST_KIND.store(
-            if swallowed { KIND_SWALLOW } else { KIND_PASS },
-            Ordering::Relaxed,
-        );
+        // EN: H6/A1: only a debug-on event proven Safe may publish key content; Password,
+        // EN: Unknown and debug-off events clear LAST_KEY/LAST_KIND (no vk/ch kept).
+        // VI: H6/A1: chỉ sự kiện debug bật đã chứng minh Safe mới được công bố nội dung phím;
+        // VI: sự kiện Password, Unknown và lúc debug tắt xoá LAST_KEY/LAST_KIND (không giữ vk/ch).
+        publish_last_key(debug, key_log_safe, vk, ch, swallowed);
         if swallowed {
             SWALLOWED.fetch_add(1, Ordering::Relaxed);
         }
@@ -544,6 +613,7 @@ unsafe extern "system" fn kb_proc(code: i32, wp: fnd::WPARAM, lp: fnd::LPARAM) -
         // EN: Panic is contained; ask main/tray to write the crash log outside the callback (B6).
         // VI: Panic đã bị chặn; nhờ main/tray ghi crash log ngoài callback (B6).
         crate::crash::note_callback_panic_caught();
+        clear_last_key();
         false
     };
     let us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
@@ -599,6 +669,11 @@ mod tests {
     #![allow(clippy::large_stack_arrays)]
 
     use super::*;
+    use std::sync::Mutex;
+
+    /// EN: Serializes tests that touch the process-wide `LAST_KEY/LAST_KIND/LAST_SKIP` atomics.
+    /// VI: Tuần tự hoá các test chạm atomic `LAST_KEY/LAST_KIND/LAST_SKIP` dùng chung cả process.
+    static LAST_KEY_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     /// EN: Effects and deferred raw keys must share one FIFO so their order is preserved.
     /// VI: Effect và phím gốc đã hoãn phải chung một FIFO để giữ đúng thứ tự.
@@ -639,9 +714,74 @@ mod tests {
     /// VI: Nhịp tim chỉ ghi log; không được tự inject phím như Shift.
     #[test]
     fn l1_heartbeat_does_not_inject_keys() {
+        let _guard = LAST_KEY_TEST_LOCK.lock().expect("khoa test");
         let before = crate::output::stats();
         log_heartbeat();
         assert_eq!(crate::output::stats(), before);
+    }
+
+    /// EN: A1/H6 — debug-off events never store key content, and an unsafe (Password/Unknown)
+    /// EN: event clears `LAST_KEY/LAST_KIND`; only a debug-on Safe event publishes them.
+    /// VI: A1/H6 — sự kiện lúc debug tắt không bao giờ lưu nội dung phím, và sự kiện không an toàn
+    /// VI: (Password/Unknown) xoá `LAST_KEY/LAST_KIND`; chỉ sự kiện Safe lúc debug bật mới công bố.
+    #[test]
+    fn a1_h6_last_key_is_cleared_when_debug_off_or_event_unsafe() {
+        let _guard = LAST_KEY_TEST_LOCK.lock().expect("khoa test");
+        clear_last_key();
+        publish_last_key(true, true, 0x41, u32::from('a'), false);
+        assert_eq!(last_key(), (0x41, u32::from('a'), KIND_PASS));
+        publish_last_key(true, false, 0x50, u32::from('p'), true);
+        assert_eq!(last_key(), (0, 0, KIND_NONE));
+        publish_last_key(true, true, 0x42, u32::from('b'), false);
+        publish_last_key(false, true, 0x43, u32::from('c'), false);
+        assert_eq!(last_key(), (0, 0, KIND_NONE));
+        publish_last_key(true, true, 0x44, u32::from('d'), true);
+        assert_eq!(last_key(), (0x44, u32::from('d'), KIND_SWALLOW));
+        clear_last_key();
+    }
+
+    /// EN: A1/H6 — password -> normal transition: the password key is dropped, the new safe key is
+    /// EN: the only visible content, and no stale password vk/char remains.
+    /// VI: A1/H6 — chuyển mật khẩu -> thường: phím mật khẩu bị bỏ, phím an toàn mới là nội dung
+    /// VI: duy nhất được thấy, không còn vk/ch của phím mật khẩu cũ.
+    #[test]
+    fn a1_h6_password_then_normal_has_no_stale_key_leak() {
+        let _guard = LAST_KEY_TEST_LOCK.lock().expect("khoa test");
+        clear_last_key();
+        // EN: A key typed while debug was off is never kept for later logging.
+        // VI: Phím gõ lúc debug tắt không bao giờ được giữ để ghi log sau.
+        publish_last_key(false, false, 0x31, u32::from('1'), false);
+        assert_eq!(last_key(), (0, 0, KIND_NONE));
+        publish_last_key(true, false, 0x32, u32::from('2'), false);
+        assert_eq!(last_key(), (0, 0, KIND_NONE));
+        publish_last_key(true, true, 0x4E, u32::from('n'), false);
+        assert_eq!(
+            last_key(),
+            (0x4E, u32::from('n'), KIND_PASS),
+            "phim an toan moi phai hien thi"
+        );
+        clear_last_key();
+    }
+
+    /// EN: A1/H6 — uvi's own injected events never replace `LAST_KEY/LAST_KIND`; their vk is dropped
+    /// EN: after an unsafe event, and debug-off skips clear any previously recorded key.
+    /// VI: A1/H6 — sự kiện do chính uvi inject không bao giờ thay `LAST_KEY/LAST_KIND`; vk của chúng
+    /// VI: bị bỏ sau sự kiện không an toàn, và skip lúc debug tắt xoá phím đã lưu trước đó.
+    #[test]
+    fn a1_h6_injected_events_do_not_replace_last_key() {
+        let _guard = LAST_KEY_TEST_LOCK.lock().expect("khoa test");
+        clear_last_key();
+        publish_last_key(true, true, 0x41, u32::from('a'), false);
+        note_injected_skip(true, 0x08, 0x10);
+        assert_eq!(last_key(), (0x41, u32::from('a'), KIND_PASS));
+        publish_last_key(true, false, 0x50, u32::from('p'), false);
+        note_injected_skip(true, 0x50, 0x10);
+        assert_eq!(last_key(), (0, 0, KIND_NONE));
+        assert_eq!(LAST_SKIP.load(Ordering::Relaxed), 0);
+        publish_last_key(true, true, 0x42, u32::from('b'), false);
+        note_injected_skip(false, 0x42, 0x10);
+        assert_eq!(last_key(), (0, 0, KIND_NONE));
+        clear_last_key();
     }
 
     /// EN: B6 — the thread-local callback flag is set inside the guard and cleared after a panic.

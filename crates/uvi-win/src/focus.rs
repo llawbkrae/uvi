@@ -1,17 +1,35 @@
-//! H6 — nhận biết ô mật khẩu để **không ghi phím** vào log (R13).
+//! H6 — phân loại privacy của control đang focus để quyết định có được ghi phím vào log không
+//! (R13, A1).
 //!
-//! Cách làm: lấy cửa sổ đang có focus của thread foreground (`GetGUIThreadInfo`), rồi xem
-//! style của control đó có `ES_PASSWORD` không. Không dùng `EM_GETPASSWORDCHAR` vì đó là
-//! `SendMessage` **xuyên process** — có thể chặn, mà đây là đường heartbeat (R12).
+//! EN: Privacy is decided per event with three states: `Safe`, `Password`, `Unknown`. Only a
+//! EN: classic Win32 text control (`Edit` / `RichEdit*`) whose class and style were read
+//! EN: successfully and whose style lacks `ES_PASSWORD` is `Safe`. Every other case — missing
+//! EN: foreground/focus, `GetGUIThreadInfo` failure, class or style read failure, unknown classes
+//! EN: such as UWP/WinUI/browser/terminal/custom controls — is `Unknown` (or `Password` when a
+//! EN: valid text-control class also has `ES_PASSWORD`). This is default-deny: key content is
+//! EN: never logged unless safety was proven at callback time.
+//! VI: Privacy được quyết định theo từng sự kiện với ba trạng thái: `Safe`, `Password`, `Unknown`.
+//! VI: Chỉ control văn bản Win32 cổ điển (`Edit` / `RichEdit*`) đọc được class và style thành công,
+//! VI: style không có `ES_PASSWORD` mới là `Safe`. Mọi trường hợp khác — thiếu foreground/focus,
+//! VI: `GetGUIThreadInfo` lỗi, đọc class/style lỗi, class lạ như UWP/WinUI/browser/terminal/custom —
+//! VI: đều là `Unknown` (hoặc `Password` nếu class control hợp lệ kèm `ES_PASSWORD`). Đây là
+//! VI: default-deny: không bao giờ ghi nội dung phím khi chưa chứng minh an toàn lúc callback.
 //!
-//! Giới hạn đã biết: app UWP/WinUI có thể không lộ `hwndFocus` (trả 0) ⇒ `false`, và khi đó
-//! log vẫn ghi như bình thường. Vì vậy **luật dùng log**: bật `debug_log` thì đừng gõ mật khẩu
-//! ở app hiện đại; H6 chỉ bảo vệ các control Win32 cổ điển (Edit/RichEdit, hộp thoại đăng nhập
-//! của Windows).
+//! EN: Behavior change/limit: H6 no longer only skips password fields; debug key-log now records
+//! EN: only inside proven-safe classic Win32 text controls (typing in browsers, terminals,
+//! EN: UWP/WinUI or custom controls is not logged even when not a password field).
+//! VI: Thay đổi hành vi/giới hạn: H6 không còn chỉ che ô mật khẩu; debug key-log chỉ ghi trong
+//! VI: control văn bản Win32 cổ điển đã chứng minh an toàn (gõ ở browser, terminal, UWP/WinUI
+//! VI: hay control custom không được ghi dù không phải ô mật khẩu).
+//!
+//! EN: We do not use `EM_GETPASSWORDCHAR`: that is a cross-process `SendMessage` which can block,
+//! EN: and this read-only check also runs in the hook callback while debug logging is on (R12).
+//! VI: Không dùng `EM_GETPASSWORDCHAR` vì đó là `SendMessage` xuyên process có thể chặn, và phép
+//! VI: kiểm tra chỉ-đọc này còn chạy trong callback hook khi debug log bật (R12).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, HWND, SetLastError, WIN32_ERROR};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -24,6 +42,35 @@ use windows::core::PWSTR;
 /// `ES_PASSWORD` — bit 0x0020 trong style của `EDIT`/`RichEdit`.
 const ES_PASSWORD: isize = 0x0020;
 
+/// EN: Three-way privacy classification of the focused control for key logging (A1/H6).
+/// VI: Phân loại privacy ba nhánh của control đang focus cho việc ghi log phím (A1/H6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Privacy {
+    /// EN: Classic Win32 text control, class/style read succeeded, and no `ES_PASSWORD`.
+    /// VI: Control văn bản Win32 cổ điển, đọc class/style thành công và không có `ES_PASSWORD`.
+    Safe,
+    /// EN: Valid classic text-control class whose style has `ES_PASSWORD`.
+    /// VI: Class control văn bản cổ điển hợp lệ nhưng style có `ES_PASSWORD`.
+    Password,
+    /// EN: Anything not proven safe (default-deny): missing handle, read error, unknown class.
+    /// VI: Mọi thứ chưa chứng minh an toàn (default-deny): thiếu handle, lỗi đọc, class lạ.
+    Unknown,
+}
+
+impl Privacy {
+    /// EN: True only for `Safe`; callers may log key content only in this state.
+    /// VI: Chỉ đúng với `Safe`; bên gọi chỉ được ghi nội dung phím ở trạng thái này.
+    pub const fn is_safe(self) -> bool {
+        matches!(self, Self::Safe)
+    }
+
+    /// EN: True only for a valid text-control class with `ES_PASSWORD`.
+    /// VI: Chỉ đúng với class control văn bản hợp lệ có `ES_PASSWORD`.
+    pub const fn is_password(self) -> bool {
+        matches!(self, Self::Password)
+    }
+}
+
 /// Style này có phải ô mật khẩu không. Tách khỏi phần Win32 để test được.
 pub fn is_password_style(style: isize) -> bool {
     // `GetWindowLongPtrW` trả isize; ES_PASSWORD nằm trong 32 bit thấp nên AND trực tiếp được,
@@ -31,32 +78,123 @@ pub fn is_password_style(style: isize) -> bool {
     style & ES_PASSWORD != 0
 }
 
-/// Cửa sổ đang nhận phím có phải ô mật khẩu không.
-///
-/// Chỉ gọi từ **message thread / heartbeat**, không gọi trong hook callback (R12).
-pub fn foreground_is_password() -> bool {
-    // SAFETY: chỉ đọc handle và style của cửa sổ; mọi nhánh đều không giữ tài nguyên.
+/// EN: Case-insensitive ASCII equality on a UTF-16 class name without heap allocation.
+/// VI: So khớp ASCII không phân biệt hoa thường trên tên class UTF-16, không cấp phát heap.
+fn ascii_eq_ignore_case(class: &[u16], expected: &[u8]) -> bool {
+    class.len() == expected.len()
+        && class
+            .iter()
+            .zip(expected)
+            .all(|(&unit, &want)| u8::try_from(unit).is_ok_and(|b| b.eq_ignore_ascii_case(&want)))
+}
+
+/// EN: True only for classic Win32 text control classes: `Edit` and the common `RichEdit*`
+/// EN: variants (case-insensitive). Other/custom classes stay Unknown (default-deny).
+/// VI: Chỉ đúng với class control văn bản Win32 cổ điển: `Edit` và các biến thể `RichEdit*` phổ
+/// VI: biến (không phân biệt hoa thường). Class khác/custom vẫn là Unknown (default-deny).
+fn is_text_control_class(class: &[u16]) -> bool {
+    const CLASSES: [&[u8]; 11] = [
+        b"edit",
+        b"richedit",
+        b"richedit20a",
+        b"richedit20w",
+        b"richedit30w",
+        b"richedit40w",
+        b"richedit41w",
+        b"richedit50w",
+        b"richedit60w",
+        b"richeditd2dpt",
+        b"richeditd2dptu",
+    ];
+    CLASSES
+        .iter()
+        .any(|expected| ascii_eq_ignore_case(class, expected))
+}
+
+/// EN: Pure privacy decision from a UTF-16 class name and an already-read style (`None` = read
+/// EN: failed). Unknown class or unreadable style is always `Unknown` (default-deny).
+/// VI: Quyết định privacy thuần từ tên class UTF-16 và style đã đọc (`None` = đọc lỗi). Class lạ
+/// VI: hoặc style không đọc được luôn là `Unknown` (default-deny).
+pub fn classify_privacy(class: Option<&[u16]>, style: Option<isize>) -> Privacy {
+    let (Some(class), Some(style)) = (class, style) else {
+        return Privacy::Unknown;
+    };
+    if !is_text_control_class(class) {
+        return Privacy::Unknown;
+    }
+    if is_password_style(style) {
+        Privacy::Password
+    } else {
+        Privacy::Safe
+    }
+}
+
+/// EN: Reads class name and style of one focused HWND without sending messages or allocating.
+/// EN: `SetLastError(0)` + `GetLastError` distinguishes a failed style read from a real zero style.
+/// VI: Đọc tên class và style của một HWND đang focus, không gửi message hay cấp phát.
+/// VI: `SetLastError(0)` + `GetLastError` phân biệt đọc style lỗi với style thật sự bằng 0.
+fn focus_privacy(focus: HWND) -> Privacy {
+    let mut class_buf = [0u16; 256];
+    // SAFETY: EN — reads only the class name into a bounded stack buffer and the window style;
+    // SAFETY: EN — sends no messages, opens no handles, and `focus` comes from a live GUI snapshot.
+    // SAFETY: VI — chỉ đọc tên class vào bộ đệm stack có biên và style cửa sổ; không gửi message,
+    // SAFETY: VI — không mở handle, `focus` lấy từ ảnh chụp GUI thread còn sống.
     unsafe {
+        let class_len = GetClassNameW(focus, &mut class_buf);
+        if class_len <= 0 {
+            return Privacy::Unknown;
+        }
+        SetLastError(WIN32_ERROR(0));
+        let style = GetWindowLongPtrW(focus, GWL_STYLE);
+        // EN: Zero style is a success only when the API reported no error after SetLastError(0).
+        // VI: Style 0 chỉ là thành công khi API không báo lỗi sau SetLastError(0).
+        if style == 0 && GetLastError().0 != 0 {
+            return Privacy::Unknown;
+        }
+        let n = usize::try_from(class_len).unwrap_or(0).min(class_buf.len());
+        classify_privacy(Some(&class_buf[..n]), Some(style))
+    }
+}
+
+/// EN: Callback-time privacy classification: read-only Win32 calls, no I/O, no allocation, no
+/// EN: blocking lock; never sends a message. Only call it while debug logging is on (A1).
+/// VI: Phân loại privacy lúc callback: chỉ gọi Win32 chỉ-đọc, không I/O, không cấp phát, không
+/// VI: lock chặn; không gửi message. Chỉ gọi khi debug log bật (A1).
+pub fn foreground_privacy() -> Privacy {
+    // SAFETY: EN — only reads the foreground window handle, thread id and GUI thread info, then
+    // SAFETY: EN — returns the focused HWND for read-only class/style inspection.
+    // SAFETY: VI — chỉ đọc handle cửa sổ foreground, thread id và GUI thread info, rồi trả HWND
+    // SAFETY: VI — đang focus để đọc class/style chỉ-đọc.
+    let focus = unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() {
-            return false;
+            return Privacy::Unknown;
         }
         let tid = GetWindowThreadProcessId(fg, None);
         if tid == 0 {
-            return false;
+            return Privacy::Unknown;
         }
         let mut info = GUITHREADINFO {
             cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(0),
             ..Default::default()
         };
         if GetGUIThreadInfo(tid, std::ptr::from_mut(&mut info)).is_err() {
-            return false;
+            return Privacy::Unknown;
         }
         if info.hwndFocus.0.is_null() {
-            return false;
+            return Privacy::Unknown;
         }
-        is_password_style(GetWindowLongPtrW(info.hwndFocus, GWL_STYLE))
-    }
+        info.hwndFocus
+    };
+    focus_privacy(focus)
+}
+
+/// EN: Legacy password-only query; H6/A1 gates must use `foreground_privacy().is_safe()` so
+/// EN: `Unknown` is refused too. Call only outside the hook callback (message thread/heartbeat).
+/// VI: Truy vấn chỉ-mật-khẩu kiểu cũ; gate H6/A1 phải dùng `foreground_privacy().is_safe()` để
+/// VI: `Unknown` cũng bị từ chối. Chỉ gọi ngoài callback hook (message thread/heartbeat).
+pub fn foreground_is_password() -> bool {
+    foreground_privacy().is_password()
 }
 
 /// EN: Diagnostic snapshot of the foreground window and its focused control.
@@ -71,6 +209,9 @@ pub struct ForegroundInfo {
     pub focus_hwnd: usize,
     pub focus_class: String,
     pub password: bool,
+    /// EN: True only when focus is proven Safe for key logging (A1/H6).
+    /// VI: Chỉ đúng khi focus được chứng minh Safe cho việc ghi log phím (A1/H6).
+    pub key_log_safe: bool,
     pub fg_high_integrity: Option<bool>,
     pub self_high_integrity: Option<bool>,
 }
@@ -80,7 +221,7 @@ impl ForegroundInfo {
     /// VI: Định dạng mọi trường chẩn đoán; chuỗi được `Debug` thoát ký tự nên tiêu đề không phá dòng log.
     pub fn fields(&self) -> String {
         format!(
-            "hwnd=0x{:X} pid={} exe={:?} class={:?} focus_hwnd=0x{:X} focus_class={:?} title={:?} password={} fg_high={:?} self_high={:?}",
+            "hwnd=0x{:X} pid={} exe={:?} class={:?} focus_hwnd=0x{:X} focus_class={:?} title={:?} password={} key_log_safe={} fg_high={:?} self_high={:?}",
             self.hwnd,
             self.pid,
             self.exe,
@@ -89,6 +230,7 @@ impl ForegroundInfo {
             self.focus_class,
             self.title,
             self.password,
+            self.key_log_safe,
             self.fg_high_integrity,
             self.self_high_integrity
         )
@@ -102,7 +244,8 @@ pub fn foreground_info() -> ForegroundInfo {
         self_high_integrity: crate::self_high_integrity(),
         ..ForegroundInfo::default()
     };
-    // SAFETY: only reads window/control handles and copies bounded buffers; handles are closed below.
+    // SAFETY: EN — only reads window/control handles and copies bounded buffers; handles are closed below.
+    // SAFETY: VI — chỉ đọc handle cửa sổ/control và chép bộ đệm có biên; handle được đóng bên dưới.
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.0.is_null() {
@@ -133,7 +276,9 @@ pub fn foreground_info() -> ForegroundInfo {
                 let mut focus_buf = [0u16; 256];
                 let focus_len = GetClassNameW(gui.hwndFocus, &mut focus_buf);
                 info.focus_class = wide_prefix(&focus_buf, focus_len);
-                info.password = is_password_style(GetWindowLongPtrW(gui.hwndFocus, GWL_STYLE));
+                let privacy = focus_privacy(gui.hwndFocus);
+                info.password = privacy.is_password();
+                info.key_log_safe = privacy.is_safe();
             }
         }
     }
@@ -202,6 +347,95 @@ mod tests {
         assert!(!is_password_style(0x0000_0040));
         // Style âm (do lấy isize từ API) vẫn so đúng 32 bit thấp.
         assert!(is_password_style(-0x7FFF_FF60));
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    /// EN: A1/H6 — only classic Edit/RichEdit* without `ES_PASSWORD` is Safe for key logging.
+    /// VI: A1/H6 — chỉ Edit/RichEdit* cổ điển không có `ES_PASSWORD` mới là Safe cho ghi log phím.
+    #[test]
+    fn a1_h6_plain_edit_and_richedit_variants_are_safe() {
+        let plain = 0x5080_0080isize;
+        for class in [
+            "Edit",
+            "edit",
+            "EDIT",
+            "RichEdit",
+            "richedit20a",
+            "RICHEDIT20W",
+            "RichEdit30W",
+            "RichEdit41W",
+            "RichEdit50W",
+            "RichEdit60W",
+            "RicheditD2DPT",
+        ] {
+            let class = wide(class);
+            assert_eq!(
+                classify_privacy(Some(&class), Some(plain)),
+                Privacy::Safe,
+                "{class:?}"
+            );
+            assert!(classify_privacy(Some(&class), Some(plain)).is_safe());
+        }
+    }
+
+    /// EN: A1/H6 — Edit/RichEdit* with `ES_PASSWORD` is Password, never Safe.
+    /// VI: A1/H6 — Edit/RichEdit* có `ES_PASSWORD` là Password, không bao giờ Safe.
+    #[test]
+    fn a1_h6_password_style_on_text_control_is_password() {
+        let password = 0x5080_00A0isize;
+        for class in ["Edit", "edit", "RichEdit", "RichEdit20W", "RICHEDIT50W"] {
+            let class = wide(class);
+            let privacy = classify_privacy(Some(&class), Some(password));
+            assert_eq!(privacy, Privacy::Password, "{class:?}");
+            assert!(privacy.is_password());
+            assert!(!privacy.is_safe());
+        }
+    }
+
+    /// EN: A1/H6 — default-deny: missing/unreadable class or style, or any other class, is Unknown.
+    /// VI: A1/H6 — default-deny: thiếu/không đọc được class hoặc style, hay class khác, đều Unknown.
+    #[test]
+    fn a1_h6_unknown_focus_or_unreadable_inputs_are_unknown() {
+        let plain = 0x5080_0080isize;
+        let password = 0x5080_00A0isize;
+        assert_eq!(classify_privacy(None, Some(plain)), Privacy::Unknown);
+        assert_eq!(classify_privacy(None, Some(password)), Privacy::Unknown);
+        let edit = wide("Edit");
+        assert_eq!(classify_privacy(Some(&edit), None), Privacy::Unknown);
+        let empty = wide("");
+        assert_eq!(
+            classify_privacy(Some(&empty), Some(plain)),
+            Privacy::Unknown
+        );
+        for class in [
+            "Chrome_WidgetWin_1",
+            "Windows.UI.Core.CoreWindow",
+            "ApplicationFrameWindow",
+            "ConsoleWindowClass",
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+            "Editable",
+            "Edit2",
+            "MyEdit",
+            "RichEditable",
+            "Édit",
+        ] {
+            let class = wide(class);
+            assert_eq!(
+                classify_privacy(Some(&class), Some(plain)),
+                Privacy::Unknown,
+                "{class:?}"
+            );
+            // EN: Even a stray ES_PASSWORD bit cannot turn an unknown class into Password/Safe.
+            // VI: Bit ES_PASSWORD lạc cũng không biến class lạ thành Password/Safe.
+            assert_eq!(
+                classify_privacy(Some(&class), Some(password)),
+                Privacy::Unknown,
+                "{class:?}"
+            );
+        }
     }
 
     #[test]

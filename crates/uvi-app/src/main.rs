@@ -224,7 +224,7 @@ fn main() {
     if uvi_win::autostart::ensure_startup(&mut cfg.features.run_as_admin) {
         match cfg.save_atomic(&path) {
             Ok(()) => uvi_win::log_line!(
-                "autostart: saved run_as_admin=false (task missing, not high integrity)"
+                "autostart: saved run_as_admin=false after startup reconciliation"
             ),
             Err(e) => uvi_win::log_line!("autostart: cannot save run_as_admin=false: {e}"),
         }
@@ -606,6 +606,7 @@ fn enter_settings_phase(config_path: PathBuf) {
                 }
             }
         }),
+        elevated_startup_allowed: uvi_win::elevated_startup_allowed(),
         apply_run_as_admin: Box::new(apply_admin_mode),
         log: Box::new(|message: &str| uvi_win::log_line!("{message}")),
     };
@@ -899,6 +900,13 @@ impl KeyLogRing {
         self.len = 0;
         n
     }
+
+    /// EN: Drop every buffered record (A1/H6 — unsafe focus must not leave old key content).
+    /// VI: Bỏ mọi bản ghi đang có (A1/H6 — focus không an toàn không được để lại nội dung phím cũ).
+    fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
 }
 
 /// EN: Monotonic sequence number for key-log records (diagnostic order vs `SendInput`).
@@ -1048,6 +1056,33 @@ fn reset_session_after_overflow(st: &mut SessionState) {
     let _ = st.set_vn(vn);
 }
 
+/// EN: Per-event key-log gate (A1/H6). Only a debug-on key-down proven Safe may be recorded;
+/// EN: unsafe focus (Password/Unknown) clears both rings; everything else is ignored.
+/// VI: Cổng log phím theo sự kiện (A1/H6). Chỉ phím-down lúc debug bật đã chứng minh Safe mới
+/// VI: được ghi; focus không an toàn (Password/Unknown) xoá cả hai ring; còn lại bỏ qua.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyLogGate {
+    Ignore,
+    Record,
+    Clear,
+}
+
+/// EN: Pure gate decision from debug flag, key direction and the callback's safety proof.
+/// VI: Quyết định thuần của cổng từ cờ debug, chiều phím và bằng chứng an toàn từ callback.
+fn key_log_gate(debug: bool, is_down: bool, key_log_safe: bool) -> KeyLogGate {
+    if !debug {
+        KeyLogGate::Ignore
+    } else if !key_log_safe {
+        // EN: Clear even on key-up: a focus change to Password/Unknown must scrub old entries.
+        // VI: Xoá cả ở key-up: focus đổi sang Password/Unknown phải xoá mục cũ.
+        KeyLogGate::Clear
+    } else if is_down {
+        KeyLogGate::Record
+    } else {
+        KeyLogGate::Ignore
+    }
+}
+
 /// EN: Policy for one key; returns Pass / Swallow / Defer for the hook.
 /// VI: Policy cho một phím; trả Pass / Swallow / Defer cho hook.
 /// EN: With debug log on, records one fixed-size key entry and posts a flush; no I/O here.
@@ -1184,52 +1219,65 @@ fn on_hook_key(ev: KeyEvent, info: hook::KeyEventInfo) -> hook::KeyAction {
         OUTPUT_BUSY.with(|busy| busy.set(true));
     }
 
-    if debug && ev.is_down {
-        // EN: P3.5 replay ring — one entry per key-down (key + Effect + live text); `try_lock` only, no I/O (R12).
-        // VI: Ring replay P3.5 — một mục mỗi lần nhấn phím (phím + Effect + live text); chỉ `try_lock`, không I/O (R12).
-        let live = std::str::from_utf8(&live_buf[..usize::from(live_text_len)]).unwrap_or("");
-        uvi_win::replay::record(vk, ev.key, ev.is_down, effect_for_log, live);
+    match key_log_gate(debug, ev.is_down, info.key_log_safe) {
+        KeyLogGate::Record => {
+            // EN: P3.5 replay ring — one entry per key-down (key + Effect + live text); `try_lock` only, no I/O (R12).
+            // VI: Ring replay P3.5 — một mục mỗi lần nhấn phím (phím + Effect + live text); chỉ `try_lock`, không I/O (R12).
+            let live = std::str::from_utf8(&live_buf[..usize::from(live_text_len)]).unwrap_or("");
+            uvi_win::replay::record(vk, ev.key, ev.is_down, effect_for_log, live);
 
-        // EN: Fixed-size ring write + atomic seq only — no heap, no I/O, no blocking lock (R12).
-        // VI: Chỉ ghi ring cố định + atomic seq — không heap, không I/O, không lock chờ (R12).
-        let record = KeyLogRecord {
-            seq: log_seq,
-            vk,
-            scan: info.scan,
-            flags: info.flags,
-            time: info.time,
-            extra: info.extra,
-            mods: info.mods,
-            layout: info.layout,
-            key: ev.key,
-            is_down: ev.is_down,
-            mode_before: in_vn,
-            mode_after,
-            effect: effect_for_log,
-            swallow,
-            queued,
-            deferred: defer,
-            raw_before,
-            raw_before_len,
-            raw_after,
-            raw_after_len,
-            live_before,
-            live_before_len,
-            live: live_buf,
-            live_text_len,
-            live_len_before,
-            live_len,
-        };
-        // EN: Shared fixed ring with `try_lock`; the main/tray thread drains/formats/writes (B7).
-        // VI: Ring cố định dùng chung với `try_lock`; thread main/tray drain/định dạng/ghi (B7).
-        match KEY_LOG.try_lock() {
-            Ok(mut ring) => {
-                if ring.push(&record) {
-                    hook::note_log_drop();
+            // EN: Fixed-size ring write + atomic seq only — no heap, no I/O, no blocking lock (R12).
+            // VI: Chỉ ghi ring cố định + atomic seq — không heap, không I/O, không lock chờ (R12).
+            let record = KeyLogRecord {
+                seq: log_seq,
+                vk,
+                scan: info.scan,
+                flags: info.flags,
+                time: info.time,
+                extra: info.extra,
+                mods: info.mods,
+                layout: info.layout,
+                key: ev.key,
+                is_down: ev.is_down,
+                mode_before: in_vn,
+                mode_after,
+                effect: effect_for_log,
+                swallow,
+                queued,
+                deferred: defer,
+                raw_before,
+                raw_before_len,
+                raw_after,
+                raw_after_len,
+                live_before,
+                live_before_len,
+                live: live_buf,
+                live_text_len,
+                live_len_before,
+                live_len,
+            };
+            // EN: Shared fixed ring with `try_lock`; the main/tray thread drains/formats/writes (B7).
+            // VI: Ring cố định dùng chung với `try_lock`; thread main/tray drain/định dạng/ghi (B7).
+            match KEY_LOG.try_lock() {
+                Ok(mut ring) => {
+                    if ring.push(&record) {
+                        hook::note_log_drop();
+                    }
                 }
+                Err(_) => hook::note_log_drop(),
             }
-            Err(_) => hook::note_log_drop(),
         }
+        KeyLogGate::Clear => {
+            // EN: A1/H6 — focus is not proven Safe (Password/Unknown): never record this event and
+            // EN: scrub both rings now, using try_lock only (no blocking, no I/O in the callback).
+            // VI: A1/H6 — focus chưa chứng minh Safe (Password/Unknown): không ghi sự kiện này và
+            // VI: xoá ngay cả hai ring, chỉ dùng try_lock (không chờ lock, không I/O trong callback).
+            uvi_win::replay::clear_nonblocking();
+            if let Ok(mut ring) = KEY_LOG.try_lock() {
+                ring.clear();
+            }
+        }
+        KeyLogGate::Ignore => {}
     }
 
     if queued || debug || defer {
@@ -1381,12 +1429,14 @@ fn drain_key_log() {
     if n == 0 {
         return;
     }
-    // EN: H6 (R13): in a password field write only a masked line — no vk, key, effect or text.
-    // VI: H6 (R13): ở ô mật khẩu chỉ ghi dòng che — không vk, phím, effect hay text.
+    // EN: H6 (R13/A1): unless focus is proven Safe, write only a masked line — no vk, key,
+    // EN: effect or text. Password and Unknown both refuse (not only ES_PASSWORD).
+    // VI: H6 (R13/A1): trừ khi focus được chứng minh Safe, chỉ ghi dòng che — không vk, phím,
+    // VI: effect hay text. Cả Password lẫn Unknown đều từ chối (không chỉ ES_PASSWORD).
     let (app, app_changed) = focus::observe_foreground();
-    if app.password {
+    if !app.key_log_safe {
         uvi_win::replay::clear();
-        uvi_win::log_debug!("key: password field: key details hidden");
+        uvi_win::log_debug!("key: focus not proven safe: key details hidden");
         return;
     }
     if app_changed {
@@ -1900,6 +1950,7 @@ default_mode = "e"
             extra: 0,
             mods: 0,
             layout: 0,
+            key_log_safe: false,
         };
         let mut buf = [hook::OutAction::Effect {
             seq: 0,
@@ -1972,5 +2023,55 @@ default_mode = "e"
             }
         });
         reset_chord_tracker();
+    }
+
+    /// EN: A1/H6 — the key-log gate records only debug-on key-downs proven Safe; an unsafe focus
+    /// EN: (Password/Unknown) clears and debug-off events are ignored.
+    /// VI: A1/H6 — cổng log phím chỉ ghi phím-down lúc debug bật đã chứng minh Safe; focus không an
+    /// VI: toàn (Password/Unknown) xoá ring, còn sự kiện lúc debug tắt bị bỏ qua.
+    #[test]
+    fn a1_h6_key_log_gate_records_only_safe_debug_key_down_and_clears_unsafe() {
+        assert_eq!(key_log_gate(false, true, true), KeyLogGate::Ignore);
+        assert_eq!(key_log_gate(false, true, false), KeyLogGate::Ignore);
+        assert_eq!(key_log_gate(false, false, false), KeyLogGate::Ignore);
+        assert_eq!(key_log_gate(true, true, true), KeyLogGate::Record);
+        assert_eq!(key_log_gate(true, false, true), KeyLogGate::Ignore);
+        assert_eq!(key_log_gate(true, true, false), KeyLogGate::Clear);
+        assert_eq!(key_log_gate(true, false, false), KeyLogGate::Clear);
+    }
+
+    /// EN: A1/H6 — unsafe focus clears the key-log ring; after a password -> normal transition only
+    /// EN: the new safe key remains (no stale password record).
+    /// VI: A1/H6 — focus không an toàn xoá ring log phím; sau khi chuyển mật khẩu -> thường chỉ
+    /// VI: còn phím an toàn mới (không còn bản ghi mật khẩu cũ).
+    #[test]
+    fn a1_h6_key_log_ring_clear_drops_unsafe_and_stale_records() {
+        let mut ring = KeyLogRing::new();
+        // EN: A debug-on Safe key-down is recorded.
+        // VI: Phím-down an toàn lúc debug bật được ghi.
+        if key_log_gate(true, true, true) == KeyLogGate::Record {
+            assert!(!ring.push(&KeyLogRecord {
+                key: Key::Char('a'),
+                ..EMPTY_RECORD
+            }));
+        }
+        assert_eq!(ring.len, 1);
+        // EN: A password/unknown event is never recorded; Clear scrubs the previous safe entry.
+        // VI: Sự kiện mật khẩu/không rõ không bao giờ được ghi; Clear xoá mục an toàn trước đó.
+        assert_eq!(key_log_gate(true, true, false), KeyLogGate::Clear);
+        ring.clear();
+        assert_eq!(ring.len, 0);
+        // EN: The next safe key is the only entry left.
+        // VI: Phím an toàn kế tiếp là bản ghi duy nhất còn lại.
+        if key_log_gate(true, true, true) == KeyLogGate::Record {
+            assert!(!ring.push(&KeyLogRecord {
+                key: Key::Char('n'),
+                ..EMPTY_RECORD
+            }));
+        }
+        let mut out = [EMPTY_RECORD; KEY_LOG_CAP];
+        assert_eq!(ring.take_into(&mut out), 1);
+        assert!(matches!(out[0].key, Key::Char('n')));
+        assert_eq!(ring.take_into(&mut out), 0);
     }
 }

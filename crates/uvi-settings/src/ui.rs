@@ -106,6 +106,7 @@ struct Strings {
     run_as_admin: &'static str,
     admin_mode_error: &'static str,
     admin_mode_restart: &'static str,
+    elevated_startup_error: &'static str,
     log_dir: &'static str,
     open: &'static str,
     delete_logs: &'static str,
@@ -153,13 +154,14 @@ fn strings(lang: Language) -> Strings {
             run_as_admin: "Chạy dưới quyền Quản trị viên",
             admin_mode_error: "Không đổi được chế độ Quản trị viên — xem log",
             admin_mode_restart: "Đã tắt chế độ Quản trị viên — hãy thoát và mở lại uvi",
+            elevated_startup_error: "Tự khởi động elevated cần uvi.exe trong thư mục chỉ Quản trị viên ghi được (vd. Program Files)",
             log_dir: "Thư mục log",
             open: "Mở",
             delete_logs: "Xoá log",
             delete_logs_tip: "Xoá tất cả file log của uvi (không thể hoàn tác)",
             logs_deleted: "Đã xoá log",
             logs_delete_failed: "Không xoá được log",
-            warning: "Đang ghi phím — bỏ qua ô mật khẩu",
+            warning: "Chỉ ghi phím trong ô nhập Win32 an toàn",
             minimize: "Thu nhỏ",
             close: "Đóng",
             reset_row_tip: "Về mặc định",
@@ -195,13 +197,14 @@ fn strings(lang: Language) -> Strings {
             run_as_admin: "Run as administrator",
             admin_mode_error: "Could not change administrator mode — see log",
             admin_mode_restart: "Administrator mode is off — quit and reopen uvi",
+            elevated_startup_error: "Elevated autostart requires uvi.exe in an administrator-only folder (e.g. Program Files)",
             log_dir: "Log folder",
             open: "Open",
             delete_logs: "Delete logs",
             delete_logs_tip: "Delete all uvi log files (cannot be undone)",
             logs_deleted: "Logs deleted",
             logs_delete_failed: "Could not delete logs",
-            warning: "Recording keys — password fields excluded",
+            warning: "Recording keys — safe Win32 text fields only",
             minimize: "Minimize",
             close: "Close",
             reset_row_tip: "Reset to default",
@@ -591,6 +594,7 @@ pub(crate) struct SettingsApp {
     autostart_error: bool,
     admin_error: bool,
     admin_notice: bool,
+    elevated_startup_error: bool,
     log_error: Option<String>,
     log_deleted: Option<usize>,
     title_lang: Option<Language>,
@@ -621,6 +625,7 @@ impl SettingsApp {
             autostart_error: false,
             admin_error: false,
             admin_notice: false,
+            elevated_startup_error: false,
             log_error: None,
             log_deleted: None,
             title_lang: None,
@@ -687,6 +692,7 @@ impl SettingsApp {
         self.autostart_error = false;
         self.admin_error = false;
         self.admin_notice = false;
+        self.elevated_startup_error = false;
         self.log_error = None;
         self.log_deleted = None;
         self.title_lang = None;
@@ -772,6 +778,8 @@ impl App for SettingsApp {
         let mut clear_logs = false;
         let mut autostart_on = (self.host.autostart_is_enabled)();
         let autostart_error = self.autostart_error;
+        let elevated_startup_error = self.elevated_startup_error;
+        let elevated_startup_allowed = self.host.elevated_startup_allowed;
         let mut set_autostart_to: Option<bool> = None;
         let admin_error = self.admin_error;
         let admin_notice = self.admin_notice;
@@ -967,6 +975,15 @@ impl App for SettingsApp {
                                 setting_row(ui, s.autostart, s.reset_row_tip, autostart_on, |ui| {
                                     ui.switch(&mut autostart_on, "")
                                         .aria_label(s.autostart)
+                                        .tooltip(
+                                            if cfg.features.run_as_admin
+                                                && !elevated_startup_allowed
+                                            {
+                                                s.elevated_startup_error
+                                            } else {
+                                                s.autostart
+                                            },
+                                        )
                                         .changed()
                                 });
                             if row.changed {
@@ -984,6 +1001,11 @@ impl App for SettingsApp {
                                 |ui| {
                                     ui.switch(&mut cfg.features.run_as_admin, "")
                                         .aria_label(s.run_as_admin)
+                                        .tooltip(if autostart_on && !elevated_startup_allowed {
+                                            s.elevated_startup_error
+                                        } else {
+                                            s.run_as_admin
+                                        })
                                         .changed()
                                 },
                             );
@@ -1050,6 +1072,8 @@ impl App for SettingsApp {
                             Some((error, t.danger))
                         } else if let Some(error) = log_error.as_deref() {
                             Some((error, t.danger))
+                        } else if elevated_startup_error {
+                            Some((s.elevated_startup_error, t.danger))
                         } else if admin_error {
                             Some((s.admin_mode_error, t.danger))
                         } else if autostart_error {
@@ -1133,6 +1157,7 @@ impl App for SettingsApp {
             // VI: B4 — chỉ đổi autostart/chế độ admin sau khi config reset đã thực sự được lưu.
             if self.save_error.is_none() {
                 self.autostart_error = !(self.host.set_autostart)(false);
+                self.elevated_startup_error = false;
                 self.admin_notice = false;
                 match (self.host.apply_run_as_admin)(false) {
                     AdminModeOutcome::Applied => self.admin_error = false,
@@ -1152,8 +1177,18 @@ impl App for SettingsApp {
             if let Some(enabled) = set_autostart_to {
                 if self.save_error.is_some() {
                     self.autostart_error = true;
+                    self.elevated_startup_error = false;
+                } else if enabled
+                    && self.cfg.features.run_as_admin
+                    && !self.host.elevated_startup_allowed
+                {
+                    // EN: A2 — do not even try to create the elevated task from a user-writable folder.
+                    // VI: A2 — không thử tạo task elevated khi exe nằm trong thư mục người dùng ghi được.
+                    self.autostart_error = false;
+                    self.elevated_startup_error = true;
                 } else {
                     self.autostart_error = !(self.host.set_autostart)(enabled);
+                    self.elevated_startup_error = false;
                 }
                 ui.request_repaint();
             }
@@ -1162,21 +1197,33 @@ impl App for SettingsApp {
                     self.cfg.features.run_as_admin = !enabled;
                     self.admin_error = true;
                     self.admin_notice = false;
+                    self.elevated_startup_error = false;
+                } else if enabled && autostart_on && !self.host.elevated_startup_allowed {
+                    // EN: A2 — admin mode with current autostart would require an unsafe elevated task.
+                    // VI: A2 — bật admin khi autostart đang bật sẽ cần task elevated không an toàn.
+                    self.cfg.features.run_as_admin = false;
+                    self.save();
+                    self.admin_error = false;
+                    self.admin_notice = false;
+                    self.elevated_startup_error = true;
                 } else {
                     match (self.host.apply_run_as_admin)(enabled) {
                         AdminModeOutcome::Applied => {
                             self.admin_error = false;
                             self.admin_notice = false;
+                            self.elevated_startup_error = false;
                         }
                         AdminModeOutcome::Rejected => {
                             self.cfg.features.run_as_admin = !enabled;
                             self.save();
                             self.admin_error = true;
                             self.admin_notice = false;
+                            self.elevated_startup_error = false;
                         }
                         AdminModeOutcome::RestartRequired => {
                             self.admin_error = false;
                             self.admin_notice = true;
+                            self.elevated_startup_error = false;
                         }
                     }
                 }
@@ -1246,6 +1293,7 @@ mod tests {
             clear_logs: Box::new(|| Ok(0)),
             autostart_is_enabled: Box::new(|| false),
             set_autostart: Box::new(|_| true),
+            elevated_startup_allowed: true,
             apply_run_as_admin: Box::new(|_| AdminModeOutcome::Applied),
             log: Box::new(|_| {}),
         }
@@ -1285,6 +1333,7 @@ mod tests {
         assert_eq!(en.run_as_admin, "Run as administrator");
         assert_ne!(vi.admin_mode_error, en.admin_mode_error);
         assert_ne!(vi.admin_mode_restart, en.admin_mode_restart);
+        assert_ne!(vi.elevated_startup_error, en.elevated_startup_error);
     }
 
     /// EN: Delete logs calls the host on the same click with no confirmation step and stores the count.
@@ -3362,6 +3411,99 @@ enabled = true
             calls.borrow()
         );
         assert_eq!(std::fs::read_to_string(&path).expect("doc lai"), corrupt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// EN: A2 — an administrator-only install requirement blocks elevated autostart from the UI
+    /// EN: without calling host side effects, and shows the specific message instead of a generic error.
+    /// VI: A2 — điều kiện thư mục chỉ Quản trị viên ghi chặn elevated autostart từ UI, không gọi
+    /// VI: side effect host, và hiện thông báo cụ thể thay vì lỗi chung.
+    #[test]
+    fn a2_unsafe_install_blocks_elevated_autostart_switches_with_specific_error() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("settings-a2-unsafe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tao thu muc tam");
+        let path = dir.join("config.toml");
+        let mut initial = Config::default();
+        initial.features.run_as_admin = true;
+        initial.save_atomic(&path).expect("ghi config ban dau");
+
+        let set_calls = Rc::new(Cell::new(0usize));
+        let set_calls_host = Rc::clone(&set_calls);
+        let apply_calls = Rc::new(RefCell::new(Vec::new()));
+        let mut host = test_host(path.clone());
+        host.elevated_startup_allowed = false;
+        host.set_autostart = Box::new(move |_| {
+            set_calls_host.set(set_calls_host.get() + 1);
+            true
+        });
+        let mut app = SettingsApp::new(host);
+        let mut target =
+            cpui::Offscreen::new(WINDOW_WIDTH, WINDOW_HEIGHT, 1.0).expect("tao offscreen");
+        let mut ctx = cpui::Context::new(theme::light());
+        ctx.frame(&mut target, &mut app);
+
+        let find_switch = |ctx: &cpui::Context, label: &str| {
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .find_map(|(id, node)| {
+                    (node.role() == accesskit::Role::Switch && node.label() == Some(label))
+                        .then_some(*id)
+                })
+                .expect("co cong tac")
+        };
+        let click = |ctx: &mut cpui::Context, label: &str| {
+            let id = find_switch(ctx, label);
+            assert!(ctx.accessibility_action(accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: id,
+                data: None,
+            }));
+        };
+
+        click(&mut ctx, strings(Language::Vi).autostart);
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(set_calls.get(), 0, "khong duoc goi host set_autostart");
+        assert!(app.elevated_startup_error);
+        assert!(!app.autostart_error);
+        assert!(Config::load(&path).features.run_as_admin);
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label()
+                    == Some(strings(Language::Vi).elevated_startup_error)),
+            "phai hien thong bao duong dan elevated khong an toan"
+        );
+
+        let mut initial = Config::default();
+        initial.features.run_as_admin = false;
+        initial.save_atomic(&path).expect("ghi config admin=false");
+        let apply_calls_host = Rc::clone(&apply_calls);
+        let mut host = test_host(path.clone());
+        host.elevated_startup_allowed = false;
+        host.autostart_is_enabled = Box::new(|| true);
+        host.apply_run_as_admin = Box::new(move |enabled| {
+            apply_calls_host.borrow_mut().push(enabled);
+            AdminModeOutcome::Applied
+        });
+        let mut app = SettingsApp::new(host);
+        ctx.frame(&mut target, &mut app);
+        click(&mut ctx, strings(Language::Vi).run_as_admin);
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        assert!(apply_calls.borrow().is_empty(), "khong duoc goi host admin");
+        assert!(app.elevated_startup_error);
+        assert!(!app.admin_error);
+        assert!(!app.cfg.features.run_as_admin);
+        assert!(!Config::load(&path).features.run_as_admin);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

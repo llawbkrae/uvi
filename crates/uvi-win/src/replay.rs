@@ -77,6 +77,8 @@ pub struct DumpResult {
     pub path: PathBuf,
     pub lines: usize,
     pub copied: bool,
+    /// EN: True when focus is not proven Safe (Password or Unknown), so nothing was dumped (A1/H6).
+    /// VI: Đúng khi focus chưa chứng minh Safe (Password hoặc Unknown), nên không dump gì (A1/H6).
     pub skipped_password: bool,
     pub skipped_disabled: bool,
 }
@@ -94,7 +96,9 @@ fn pack_text(text: &str) -> ([u8; TEXT_MAX], u16) {
 }
 
 /// EN: Records one key + Effect + live text; non-blocking (`try_lock`) and no I/O (R12).
+/// EN: Call it only for a debug-on key-down whose `KeyEventInfo::key_log_safe` is true (A1/H6).
 /// VI: Ghi một phím + Effect + text đang gõ; không chờ lock (`try_lock`), không I/O (R12).
+/// VI: Chỉ gọi cho phím-down lúc debug bật có `KeyEventInfo::key_log_safe` đúng (A1/H6).
 pub fn record(vk: u32, key: Key, is_down: bool, effect: Effect, live_text: &str) {
     let Ok(mut ring) = RING.try_lock() else {
         return;
@@ -111,10 +115,20 @@ pub fn record(vk: u32, key: Key, is_down: bool, effect: Effect, live_text: &str)
     });
 }
 
-/// EN: Clears the ring (H6 — called when the foreground control is a password field).
-/// VI: Xoá ring (H6 — gọi khi control foreground là ô mật khẩu).
+/// EN: Clears the ring from the message thread (H6 — foreground is Password/Unknown).
+/// VI: Xoá ring từ message thread (H6 — foreground là Password/Unknown).
 pub fn clear() {
     if let Ok(mut ring) = RING.lock() {
+        ring.clear();
+    }
+}
+
+/// EN: Clears the ring from the hook callback with `try_lock` only; never waits on a busy lock
+/// EN: (A1/H6, R12). A concurrent dump already checks focus safety itself.
+/// VI: Xoá ring từ callback hook chỉ bằng `try_lock`; không bao giờ chờ lock bận (A1/H6, R12).
+/// VI: Một lần dump chạy song song tự kiểm tra an toàn focus.
+pub fn clear_nonblocking() {
+    if let Ok(mut ring) = RING.try_lock() {
         ring.clear();
     }
 }
@@ -152,11 +166,13 @@ fn render(ring: &Ring) -> (usize, String) {
     (ring.len, out)
 }
 
-/// EN: Writes `%LOCALAPPDATA%\uvi\logs\replay.log` and copies it to clipboard; refuses password fields.
-/// VI: Ghi `%LOCALAPPDATA%\uvi\logs\replay.log` và chép vào clipboard; từ chối ô mật khẩu.
+/// EN: Writes `%LOCALAPPDATA%\uvi\logs\replay.log` and copies it to clipboard; refuses unless the
+/// EN: current focus is proven Safe (Password and Unknown both refuse, A1/H6).
+/// VI: Ghi `%LOCALAPPDATA%\uvi\logs\replay.log` và chép vào clipboard; từ chối trừ khi focus hiện
+/// VI: tại được chứng minh Safe (cả Password lẫn Unknown đều từ chối, A1/H6).
 pub fn dump() -> Result<DumpResult, WinError> {
     let path = crate::log::dir().join("replay.log");
-    if crate::focus::foreground_is_password() {
+    if !crate::focus::foreground_privacy().is_safe() {
         return Ok(DumpResult {
             path,
             lines: 0,
@@ -278,6 +294,29 @@ mod tests {
             text.contains("effect=Replace{bs=2, text=\"â\"} live_text=\"â\""),
             "{text}"
         );
+        drop(ring);
+        clear();
+    }
+
+    /// EN: A1/H6 — `clear_nonblocking` removes old safe entries, and after a password/unknown
+    /// EN: event only the next safe key is present (simulated password -> normal transition).
+    /// VI: A1/H6 — `clear_nonblocking` xoá mục an toàn cũ, và sau sự kiện mật khẩu/không rõ chỉ
+    /// VI: còn phím an toàn kế tiếp (mô phỏng chuyển mật khẩu -> thường).
+    #[test]
+    fn a1_h6_replay_clear_nonblocking_drops_old_and_password_keys() {
+        let _guard = TEST_LOCK.lock().expect("khoa test");
+        clear();
+        record(0x41, Key::Char('a'), true, Effect::Pass, "a");
+        // EN: Event in a password/unknown focus is never recorded; the gate calls clear instead.
+        // VI: Sự kiện ở focus mật khẩu/không rõ không bao giờ được ghi; gate gọi clear thay vào đó.
+        clear_nonblocking();
+        record(0x4E, Key::Char('n'), true, Effect::Pass, "n");
+        let ring = RING.lock().expect("khoa ring");
+        let (lines, text) = render(&ring);
+        assert_eq!(lines, 1, "{text}");
+        assert!(text.contains("Char('n')"), "{text}");
+        assert!(!text.contains("Char('a')"), "{text}");
+        assert!(!text.contains("Char('p')"), "{text}");
         drop(ring);
         clear();
     }
