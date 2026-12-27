@@ -60,9 +60,6 @@ pub struct SettingsHost {
     /// EN: Sets the current user's autostart state; returns false when the registry write fails.
     /// VI: Bật/tắt autostart của người dùng hiện tại; trả false khi ghi registry thất bại.
     pub set_autostart: Box<dyn FnMut(bool) -> bool>,
-    /// EN: A2 — whether this executable is in an administrator-only folder for elevated autostart.
-    /// VI: A2 — exe này có nằm trong thư mục chỉ Quản trị viên ghi được để bật elevated autostart không.
-    pub elevated_startup_allowed: bool,
     /// EN: D25 — applies the persistent admin-mode choice (may relaunch uvi and quit this process).
     /// VI: D25 — áp dụng lựa chọn chế độ Quản trị viên thường trực (có thể khởi động lại uvi và thoát tiến trình này).
     pub apply_run_as_admin: Box<dyn FnMut(bool) -> AdminModeOutcome>,

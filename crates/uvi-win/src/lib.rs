@@ -18,8 +18,6 @@
 //! - [`replay`] — P3.5 ring replay (256 phím + Effect) và dump
 //! - [`integrity`] — EN: token integrity and the executable's High mandatory label.
 //! - [`integrity`] — VI: mức toàn vẹn của token và nhãn bắt buộc High của file thực thi.
-//! - [`install_security`] — EN: A2 install-location/owner/DACL policy for elevated autostart.
-//! - [`install_security`] — VI: chính sách vị trí cài đặt/owner/DACL cho elevated autostart (A2).
 //!
 //! Crate này **không** biết gì về Telex, V/E hay config. Nó chỉ vận chuyển.
 
@@ -38,7 +36,6 @@ pub mod focus;
 pub mod hook;
 pub mod hotkey;
 pub mod input;
-pub mod install_security;
 pub mod integrity;
 pub mod log;
 pub mod output;
@@ -53,8 +50,6 @@ pub mod tray_icon;
 pub mod watch;
 
 use thiserror::Error;
-
-pub use install_security::{elevated_startup_allowed, elevated_startup_block_reason};
 
 /// Lỗi Win32 ở biên — không lỗi nào là "bình thường", người gọi phải in ra.
 #[derive(Debug, Error)]
@@ -81,8 +76,6 @@ pub enum WinError {
     NoReplay,
     #[error("khong dat duoc nhan High cho tep thuc thi (Win32 {0})")]
     NoHighIntegrity(u32),
-    #[error("khong the bat tu khoi dong quyen Quan tri vien an toan: {0}")]
-    UnsafeElevatedStartup(&'static str),
 }
 
 /// EN: Build date (UTC, YYYY-MM-DD) stamped by `build.rs`; shared with I16 / Settings About.

@@ -240,7 +240,6 @@ pub fn register_logon_task() -> Result<(), WinError> {
     if crate::self_high_integrity() != Some(true) {
         return Err(WinError::NoAutostart);
     }
-    crate::install_security::check_elevated_startup().map_err(WinError::UnsafeElevatedStartup)?;
     let exe = std::env::current_exe().map_err(|_| WinError::NoAutostart)?;
     if crate::integrity::ensure_image_high(&exe)? {
         crate::log_line!("autostart: executable label set to High integrity");
@@ -405,8 +404,6 @@ pub fn set_enabled(enabled: bool, run_as_admin: bool) -> Result<(), WinError> {
         if crate::self_high_integrity() != Some(true) {
             return Err(WinError::NoAutostart);
         }
-        crate::install_security::check_elevated_startup()
-            .map_err(WinError::UnsafeElevatedStartup)?;
         register_logon_task()?;
         if !is_task_registered() {
             return Err(WinError::NoAutostart);
@@ -434,90 +431,20 @@ pub fn demote_to_user_autostart() -> Result<(), WinError> {
     Ok(())
 }
 
-/// EN: Startup reconciliation plan derived only from observable state; pure for unit tests.
-/// VI: Kế hoạch đối soát lúc khởi động chỉ suy ra từ trạng thái quan sát được; thuần để test.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StartupCase {
-    Idle,
-    KeepElevated,
-    RegisterElevated,
-    FallbackRun,
-    UnsafeElevatedTaskFallback,
-    UnsafeElevatedTaskWithoutAdmin,
-    UnsafeNoTaskFallback,
-    RemoveStaleElevated,
-    RunOnly,
-}
-
-#[allow(clippy::fn_params_excessive_bools)]
-fn startup_case(
-    run_as_admin: bool,
-    task: bool,
-    run_present: bool,
-    high_integrity: bool,
-    allowed: bool,
-) -> StartupCase {
-    if !run_present && !task {
-        return StartupCase::Idle;
-    }
-    if run_as_admin {
-        if task {
-            if allowed {
-                StartupCase::KeepElevated
-            } else {
-                StartupCase::UnsafeElevatedTaskFallback
-            }
-        } else if !allowed {
-            StartupCase::UnsafeNoTaskFallback
-        } else if high_integrity {
-            StartupCase::RegisterElevated
-        } else {
-            StartupCase::FallbackRun
-        }
-    } else if task {
-        if !allowed {
-            StartupCase::UnsafeElevatedTaskWithoutAdmin
-        } else if high_integrity {
-            StartupCase::RemoveStaleElevated
-        } else {
-            StartupCase::RunOnly
-        }
-    } else {
-        StartupCase::RunOnly
-    }
-}
-
-/// EN: Startup reconciliation (D25/A2): never prompts; keeps Run and Task from fighting. A task
-/// EN: named `uvi` counts only when its actions run this executable; foreign tasks are left alone.
-/// EN: An elevated task whose location fails the A2 install policy is removed and replaced by a
-/// EN: normal Run entry; if it cannot be removed, the unsafe state is logged and no config change
-/// EN: (return `false`) is claimed.
-/// VI: Đối soát lúc khởi động (D25/A2): không hỏi UAC; không để Run và Task tranh nhau. Task tên
-/// VI: `uvi` chỉ được tính khi action chạy đúng exe này; task lạ được để nguyên. Task elevated có
-/// VI: vị trí không đạt chính sách cài đặt A2 bị xoá và thay bằng Run quyền thường; nếu không xoá
-/// VI: được thì ghi log trạng thái không an toàn và không báo đã đổi cấu hình (`false`).
+/// EN: Startup reconciliation (D25): never prompts; keeps Run and Task from fighting. A task named
+/// EN: `uvi` counts only when its actions run this executable; foreign tasks are left alone.
+/// VI: Đối soát lúc khởi động (D25): không hỏi UAC; không để Run và Task tranh nhau. Task tên
+/// VI: `uvi` chỉ được tính khi action chạy đúng exe này; task lạ được để nguyên.
 /// Returns true when `run_as_admin` was changed and the config must be saved.
-#[allow(clippy::too_many_lines)]
 pub fn ensure_startup(run_as_admin: &mut bool) -> bool {
     let run_value = crate::registry::read_value();
-    let run_present = run_value.is_some();
     let task = is_task_registered();
-    if !run_present && !task {
+    if run_value.is_none() && !task {
         return false;
     }
     let high_integrity = crate::self_high_integrity() == Some(true);
-    // EN: The A2 check runs whenever an elevated task exists or the config asks for elevated
-    // EN: autostart; plain admin mode without autostart is not inspected here.
-    // VI: Kiểm tra A2 chạy khi có task elevated hoặc cấu hình đòi elevated autostart; chế độ
-    // VI: admin thuần không có autostart không bị kiểm tra ở đây.
-    let allowed = if *run_as_admin || task {
-        crate::install_security::check_elevated_startup().is_ok()
-    } else {
-        true
-    };
-    match startup_case(*run_as_admin, task, run_present, high_integrity, allowed) {
-        StartupCase::Idle => false,
-        StartupCase::KeepElevated => {
+    if *run_as_admin {
+        if task {
             if high_integrity {
                 match std::env::current_exe()
                     .map_err(|_| WinError::NoAutostart)
@@ -535,9 +462,9 @@ pub fn ensure_startup(run_as_admin: &mut bool) -> bool {
             if let Err(e) = crate::registry::set_autostart(false) {
                 crate::log_line!("autostart: cannot remove stale Run entry ({e})");
             }
-            false
+            return false;
         }
-        StartupCase::RegisterElevated => {
+        if high_integrity {
             match register_logon_task() {
                 Ok(()) if is_task_registered() => {
                     let _ = crate::registry::set_autostart(false);
@@ -550,92 +477,29 @@ pub fn ensure_startup(run_as_admin: &mut bool) -> bool {
                     );
                 }
             }
-            false
+            return false;
         }
-        StartupCase::FallbackRun => {
-            if run_present {
-                let _ = crate::registry::set_autostart(true);
-            }
-            *run_as_admin = false;
-            crate::log_line!(
-                "autostart: task missing and not high integrity - falling back to Run, disabling run_as_admin"
-            );
-            true
+        if run_value.is_some() {
+            let _ = crate::registry::set_autostart(true);
         }
-        StartupCase::UnsafeElevatedTaskFallback => {
-            crate::log_line!(
-                "autostart: unsafe elevated task for this executable - removing it and falling back to Run"
-            );
-            match remove_logon_task() {
-                Ok(()) if !is_task_registered() => {
-                    if let Err(e) = crate::registry::set_autostart(true) {
-                        crate::log_line!("autostart: cannot enable Run fallback ({e})");
-                    }
-                    *run_as_admin = false;
-                    crate::log_line!(
-                        "autostart: unsafe elevated task removed; falling back to Run"
-                    );
-                    true
-                }
-                Ok(()) => {
-                    crate::log_line!(
-                        "autostart: elevated task is still registered after removal - not claiming fallback"
-                    );
-                    false
-                }
-                Err(e) => {
-                    crate::log_line!(
-                        "autostart: cannot remove unsafe elevated task ({e}) - keeping run_as_admin=true; task may still run elevated"
-                    );
-                    false
-                }
-            }
-        }
-        StartupCase::UnsafeElevatedTaskWithoutAdmin => {
-            crate::log_line!(
-                "autostart: unsafe elevated task exists while run_as_admin=false - removing it"
-            );
-            match remove_logon_task() {
-                Ok(()) if !is_task_registered() => {
-                    crate::log_line!("autostart: unsafe elevated task removed");
-                }
-                Ok(()) => {
-                    crate::log_line!("autostart: elevated task is still registered after removal");
-                }
-                Err(e) => crate::log_line!("autostart: cannot remove unsafe elevated task ({e})"),
-            }
-            if run_present && let Err(e) = crate::registry::set_autostart(true) {
-                crate::log_line!("autostart: cannot update Run entry ({e})");
-            }
-            false
-        }
-        StartupCase::UnsafeNoTaskFallback => {
-            if run_present && let Err(e) = crate::registry::set_autostart(true) {
-                crate::log_line!("autostart: cannot keep Run entry ({e})");
-            }
-            *run_as_admin = false;
-            crate::log_line!(
-                "autostart: elevated autostart is not allowed for this executable - keeping Run, disabling run_as_admin"
-            );
-            true
-        }
-        StartupCase::RemoveStaleElevated => {
-            match remove_logon_task() {
-                Ok(()) => crate::log_line!("autostart: removed stale elevated task"),
-                Err(e) => crate::log_line!("autostart: cannot remove stale elevated task ({e})"),
-            }
-            if run_present && let Err(e) = crate::registry::set_autostart(true) {
-                crate::log_line!("autostart: cannot update Run entry ({e})");
-            }
-            false
-        }
-        StartupCase::RunOnly => {
-            if run_present && let Err(e) = crate::registry::set_autostart(true) {
-                crate::log_line!("autostart: cannot update Run entry ({e})");
-            }
-            false
+        *run_as_admin = false;
+        crate::log_line!(
+            "autostart: task missing and not high integrity - falling back to Run, disabling run_as_admin"
+        );
+        return true;
+    }
+    if task && high_integrity {
+        match remove_logon_task() {
+            Ok(()) => crate::log_line!("autostart: removed stale elevated task"),
+            Err(e) => crate::log_line!("autostart: cannot remove stale elevated task ({e})"),
         }
     }
+    if run_value.is_some()
+        && let Err(e) = crate::registry::set_autostart(true)
+    {
+        crate::log_line!("autostart: cannot update Run entry ({e})");
+    }
+    false
 }
 
 #[cfg(test)]
@@ -735,78 +599,5 @@ mod tests {
             &[exe.to_owned(), r"C:\Other\uvi.exe".to_owned()],
             exe
         ));
-    }
-
-    /// EN: A2 — pure startup plan: unsafe elevated tasks are downgraded to Run, unsafe paths never
-    /// EN: register elevated, plain admin mode without autostart stays untouched, and stale tasks
-    /// EN: are removed only under the same conditions as before.
-    /// VI: A2 — kế hoạch khởi động thuần: task elevated không an toàn bị hạ xuống Run, đường dẫn
-    /// VI: không an toàn không đăng ký elevated, admin thuần không có autostart được giữ nguyên,
-    /// VI: task cũ chỉ bị xoá trong các điều kiện như trước.
-    #[test]
-    fn a2_startup_case_matrix() {
-        use StartupCase::{
-            FallbackRun, Idle, KeepElevated, RegisterElevated, RemoveStaleElevated, RunOnly,
-            UnsafeElevatedTaskFallback, UnsafeElevatedTaskWithoutAdmin, UnsafeNoTaskFallback,
-        };
-
-        // EN: Nothing registered: no config change, even when run_as_admin is on (plain admin).
-        // VI: Không có gì đăng ký: không đổi cấu hình, kể cả khi run_as_admin bật (admin thuần).
-        assert_eq!(startup_case(true, false, false, true, false), Idle);
-        assert_eq!(startup_case(true, false, false, false, false), Idle);
-        assert_eq!(startup_case(false, false, false, true, false), Idle);
-
-        // EN: run_as_admin on and our task exists.
-        // VI: run_as_admin bật và task của ta tồn tại.
-        assert_eq!(startup_case(true, true, false, true, true), KeepElevated);
-        assert_eq!(startup_case(true, true, true, false, true), KeepElevated);
-        assert_eq!(
-            startup_case(true, true, false, true, false),
-            UnsafeElevatedTaskFallback
-        );
-        assert_eq!(
-            startup_case(true, true, true, false, false),
-            UnsafeElevatedTaskFallback
-        );
-
-        // EN: run_as_admin on, no task: register only when allowed and high integrity.
-        // VI: run_as_admin bật, chưa có task: chỉ đăng ký khi được phép và ở high integrity.
-        assert_eq!(
-            startup_case(true, false, true, true, true),
-            RegisterElevated
-        );
-        assert_eq!(startup_case(true, false, true, false, true), FallbackRun);
-        assert_eq!(
-            startup_case(true, false, true, true, false),
-            UnsafeNoTaskFallback
-        );
-        assert_eq!(
-            startup_case(true, false, true, false, false),
-            UnsafeNoTaskFallback
-        );
-
-        // EN: run_as_admin off: remove our unsafe task regardless of integrity, remove a stale
-        // EN: elevated task only with high integrity, otherwise leave it and keep Run.
-        // VI: run_as_admin tắt: xoá task không an toàn của ta bất kể integrity, chỉ xoá task
-        // VI: elevated cũ khi high integrity, còn lại giữ nguyên và giữ Run.
-        assert_eq!(
-            startup_case(false, true, false, true, false),
-            UnsafeElevatedTaskWithoutAdmin
-        );
-        assert_eq!(
-            startup_case(false, true, true, false, false),
-            UnsafeElevatedTaskWithoutAdmin
-        );
-        assert_eq!(
-            startup_case(false, true, false, true, true),
-            RemoveStaleElevated
-        );
-        assert_eq!(
-            startup_case(false, true, true, true, true),
-            RemoveStaleElevated
-        );
-        assert_eq!(startup_case(false, true, true, false, true), RunOnly);
-        assert_eq!(startup_case(false, false, true, true, true), RunOnly);
-        assert_eq!(startup_case(false, false, true, false, true), RunOnly);
     }
 }

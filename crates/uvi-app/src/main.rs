@@ -224,7 +224,7 @@ fn main() {
     if uvi_win::autostart::ensure_startup(&mut cfg.features.run_as_admin) {
         match cfg.save_atomic(&path) {
             Ok(()) => uvi_win::log_line!(
-                "autostart: saved run_as_admin=false after startup reconciliation"
+                "autostart: saved run_as_admin=false (task missing, not high integrity)"
             ),
             Err(e) => uvi_win::log_line!("autostart: cannot save run_as_admin=false: {e}"),
         }
@@ -606,7 +606,6 @@ fn enter_settings_phase(config_path: PathBuf) {
                 }
             }
         }),
-        elevated_startup_allowed: uvi_win::elevated_startup_allowed(),
         apply_run_as_admin: Box::new(apply_admin_mode),
         log: Box::new(|message: &str| uvi_win::log_line!("{message}")),
     };
