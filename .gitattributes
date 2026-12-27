@@ -1,0 +1,4 @@
+# Quy uoc line ending: text mac dinh la LF, file lenh Windows la CRLF.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
