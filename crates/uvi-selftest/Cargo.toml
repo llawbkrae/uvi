@@ -1,0 +1,19 @@
+[package]
+name = "uvi-selftest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+description = "P3.5 - harness transport that: 5 control dai dien x 4 transport"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "uvi-selftest"
+path = "src/main.rs"
+
+[dependencies]
+uvi-session = { path = "../uvi-session" }
+uvi-win = { path = "../uvi-win" }

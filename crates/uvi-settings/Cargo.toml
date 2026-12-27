@@ -1,0 +1,16 @@
+[package]
+name = "uvi-settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+description = "Settings CPUI 0.4 (I1/I3/About) lazily on the main thread inside uvi.exe"
+
+[lints]
+workspace = true
+
+[dependencies]
+uvi-config = { path = "../uvi-config" }
+# D12/D22: CPUI 0.4 is 0.x with possible breaking minors - pin exactly in this crate only.
+cpui = "=0.4.3"

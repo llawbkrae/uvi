@@ -1,0 +1,15 @@
+[package]
+name = "uvi-lang"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+description = "Engine ngon ngu thuan cho uvi: Simple Telex, dat dau, bang ma"
+
+[lints]
+workspace = true
+
+[dependencies]
+arrayvec = "0.7"
+unicode-normalization = "0.1"

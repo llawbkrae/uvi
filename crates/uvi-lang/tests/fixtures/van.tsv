@@ -1,0 +1,59 @@
+# van.tsv - NUCLEI (cum nguyen am, khong gom phu am cuoi) dung cho test sinh tu dong.
+# Nguon: ngu am hoc tieng Viet (bang van), KHONG do engine sinh ra.
+# Cot: nucleus\tghi_chu
+# Test se ghep nucleus x coda (CODAS) x onset (ONSETS) x 6 thanh -> moi am tiet.
+# Mot so to hop khong phai tu that (vi du "bong" + coda la) nhung van la chuoi cau truc hop le:
+# engine khong co validity gate (R7) nen van phai ma hoa/giai ma dung.
+# Khong co "uơ": engine co y chon "ươ" (docs/09 ca #17/#19) - khong test o day.
+a
+ă
+â
+e
+ê
+i
+o
+ô
+ơ
+u
+ư
+y
+ai
+ao
+au
+ay
+âu
+ây
+eo
+êu
+ia
+iê
+iêu
+iu
+oa
+oai
+oao
+oay
+oe
+oi
+ôi
+ơi
+oă
+ua
+uâ
+uây
+uê
+ui
+uô
+uôi
+uy
+uya
+uyê
+uyu
+ưa
+ưi
+ưu
+ươ
+ươi
+ươu
+yê
+yêu

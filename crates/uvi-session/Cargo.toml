@@ -1,0 +1,20 @@
+[package]
+name = "uvi-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+description = "Policy phien go thuan cho uvi: V/E, on_key, Effect, bien tu, commit, shadow"
+
+[lints]
+workspace = true
+
+[dependencies]
+arrayvec = "0.7"
+smallvec = "1"
+uvi-lang = { path = "../uvi-lang" }
+
+[dev-dependencies]
+# Chi de test round-trip NFC <-> NFD (property bat buoc cua AGENTS §5).
+unicode-normalization = "0.1"

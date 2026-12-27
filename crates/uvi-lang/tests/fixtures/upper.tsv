@@ -1,0 +1,28 @@
+# upper.tsv - CA #20: chu HOA. Theo oracle doc lap (Telex, Unicode, kieu dat dau CU).
+#
+# Nguon: spike/oracle-upper.tsv -> spike/oracle-upper-out.tsv
+#        spike/oracle-upper2.tsv -> spike/oracle-upper2-out.tsv
+# Cot `phim`: chu HOA = go voi Shift. Cot `ket qua` la nguyen van oracle tra loi.
+# KHONG duoc sua tay file nay cho test xanh (docs/13 §3.1 A1).
+#
+# id	phim	ket qua
+201	Truowngf	Trường
+202	Vieejt	Việt
+203	HOAS	HÓA
+204	DDo	Đo
+205	AA	Â
+206	Quas	Quá
+207	dDuowngf	đường
+208	TTieengs	TTiếng
+209	ddi	đi
+210	DDI	ĐI
+211	AW	Ă
+212	UW	Ư
+213	OW	Ơ
+214	AWs	Ắ
+215	TRUOWNGF	TRƯỜNG
+216	tRuowngf	tRường
+217	TruowngF	Trường
+218	dD	đ
+219	DD	Đ
+220	aWs	ắ

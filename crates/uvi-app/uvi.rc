@@ -1,0 +1,3 @@
+// EN: D24/D30 — executable icon resource (flat lowercase `uvi`); Explorer and shortcuts read this, not Options::icon at runtime.
+// VI: D24/D30 — resource icon của tệp thực thi (`uvi` thường màu phẳng); Explorer và lối tắt đọc chỗ này, không đọc Options::icon lúc chạy.
+1 ICON "assets/uvi.ico"

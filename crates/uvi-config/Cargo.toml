@@ -1,0 +1,16 @@
+[package]
+name = "uvi-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+description = "config.toml 11 key cho uvi: doc, ghi atomic, gia tri mac dinh"
+
+[lints]
+workspace = true
+
+[dependencies]
+uvi-lang = { path = "../uvi-lang" }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

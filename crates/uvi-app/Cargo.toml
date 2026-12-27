@@ -1,0 +1,33 @@
+[package]
+name = "uvi-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+description = "uvi.exe - mot binary, mot process, ghep hook + policy + config"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "uvi"
+path = "src/main.rs"
+
+[dependencies]
+uvi-config = { path = "../uvi-config" }
+uvi-session = { path = "../uvi-session" }
+uvi-win = { path = "../uvi-win" }
+uvi-settings = { path = "../uvi-settings" }
+# D11: ArcSwap<Config> shared by threads A/B/C for hot reload; lock-free snapshot loads on the hook path (R14).
+arc-swap = "1"
+
+[build-dependencies]
+# R14/D24: build-time only — invoke rc.exe and embed the Explorer icon; no runtime code or new app function.
+# R14/D24: chỉ lúc build — gọi rc.exe và nhúng icon cho Explorer; không thêm code runtime hay chức năng app.
+embed-resource = "3.0.12"
+
+[dev-dependencies]
+# R14/D30: test-only — decode the PNG-compressed ICO frames to check the app icon palette and shape.
+# R14/D30: chỉ dùng trong test — giải mã các khung ICO nén PNG để kiểm tra bảng màu và dáng icon app.
+png = "0.17"
