@@ -19,6 +19,8 @@ uvi-config = { path = "../uvi-config" }
 uvi-session = { path = "../uvi-session" }
 uvi-win = { path = "../uvi-win" }
 uvi-settings = { path = "../uvi-settings" }
+# Chính sách cập nhật thuần: manifest ký, semver, SHA-256, allowlist ZIP.
+uvi-update = { path = "../uvi-update" }
 # D11: ArcSwap<Config> shared by threads A/B/C for hot reload; lock-free snapshot loads on the hook path (R14).
 arc-swap = "1"
 

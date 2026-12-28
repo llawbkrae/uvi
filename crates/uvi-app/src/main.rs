@@ -1,9 +1,11 @@
 //! `uvi.exe` — một binary, một process.
 //!
 //! EN: Threads: main = A (Win32/tray in Phase 1, then the single CPUI loop from the first
-//! EN: Settings open), B `hook` + policy, C `config` hot reload. No thread D; `cpui` is lazy (R9).
+//! EN: Settings open), B `hook` + policy, C `config` hot reload. A short-lived `update` worker
+//! EN: exists only after a manual check/download click; `cpui` is lazy (R9).
 //! VI: Thread: main = A (Win32/tray ở Phase 1, rồi vòng CPUI duy nhất từ lần mở Settings đầu),
-//! VI: B `hook` + policy, C `config` hot reload. Không có thread D; `cpui` được nạp lazy (R9).
+//! VI: B `hook` + policy, C `config` hot reload. Worker `update` ngắn hạn chỉ tồn tại sau khi
+//! VI: người dùng bấm kiểm tra/tải; `cpui` được nạp lazy (R9).
 //!
 //! Luồng một phím:
 //! ```text
@@ -19,6 +21,8 @@
 
 // App chạy nền: không console. Đổi ở đây là đổi UX toàn bộ (autostart, double-click).
 #![windows_subsystem = "windows"]
+
+mod update;
 
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
@@ -154,10 +158,11 @@ fn main() {
     // VI: J13 — cài panic hook và bộ lọc unhandled exception trước mọi việc khởi động có thể lỗi.
     let crash_path = uvi_win::crash::install();
 
-    // EN: The only allowed startup flag (R2). Docs/08 §3.4: wait 3 s when launched by autostart.
-    // VI: Cờ khởi chạy duy nhất được phép (R2). Docs/08 §3.4: chờ 3 giây khi do autostart gọi.
+    // EN: Internal flags: --startup, --admin-restart, --update-restart. Wait 3 s for autostart.
+    // VI: Cờ nội bộ: --startup, --admin-restart, --update-restart. Chờ 3 giây khi autostart gọi.
     let from_startup = std::env::args().any(|a| a == "--startup");
     let admin_restart = std::env::args().any(|a| a == uvi_win::elevate::ADMIN_RESTART_FLAG);
+    let update_restart = std::env::args().any(|a| a == uvi_win::elevate::UPDATE_RESTART_FLAG);
     if from_startup {
         std::thread::sleep(Duration::from_secs(3));
     }
@@ -215,7 +220,7 @@ fn main() {
 
     // EN: J12 must run **before** installing the hook: two instances = two hooks = doubled text.
     // VI: J12 — phải có **trước** khi cài hook: hai instance = hai hook = chữ nhân đôi.
-    let Some(_instance) = uvi_win::single::acquire(admin_restart) else {
+    let Some(_instance) = uvi_win::single::acquire(admin_restart || update_restart) else {
         uvi_win::log_line!("another instance is already running - exiting");
         return;
     };
@@ -562,6 +567,7 @@ fn enter_settings_phase(config_path: PathBuf) {
     uvi_settings::request_open();
     uvi_win::log_line!("cpui: handoff Phase 1 -> Phase 2 (run_in_background once on main thread)");
     let auto_set_path = config_path.clone();
+    let update_service = update::UpdateService::new(env!("CARGO_PKG_VERSION"));
     let host = uvi_settings::SettingsHost {
         config_path,
         version: env!("CARGO_PKG_VERSION"),
@@ -607,6 +613,28 @@ fn enter_settings_phase(config_path: PathBuf) {
             }
         }),
         apply_run_as_admin: Box::new(apply_admin_mode),
+        update_state: {
+            let service = Arc::clone(&update_service);
+            Box::new(move || service.view())
+        },
+        start_update_check: {
+            let service = Arc::clone(&update_service);
+            Box::new(move || service.start_check())
+        },
+        start_update_download: {
+            let service = Arc::clone(&update_service);
+            Box::new(move || service.start_download())
+        },
+        apply_update: {
+            let service = Arc::clone(&update_service);
+            Box::new(move || {
+                let restarting = service.apply();
+                if restarting {
+                    uvi_settings::request_quit();
+                }
+                restarting
+            })
+        },
         log: Box::new(|message: &str| uvi_win::log_line!("{message}")),
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| uvi_settings::run_in_background(host)));

@@ -9,7 +9,8 @@ use std::io;
 use uvi_config::{CodeTable, Config, DefaultMode, Hotkey, Language, ThemeMode};
 
 use crate::{
-    AdminModeOutcome, Request, SettingsHost, load_config, publish_waker, take_requests, theme,
+    AdminModeOutcome, Request, SettingsHost, UpdateView, load_config, publish_waker, take_requests,
+    theme,
 };
 
 /// EN: Hotkey key choices: blank row (modifier-only, vk=0), Space, A–Z, F1–F12.
@@ -120,7 +121,10 @@ struct Strings {
     reset_all: &'static str,
     about_prefix: &'static str,
     update: &'static str,
-    update_disabled_tip: &'static str,
+    update_checking: &'static str,
+    update_download: &'static str,
+    update_downloading: &'static str,
+    update_restart: &'static str,
 }
 
 /// EN: Returns the Vietnamese or English label set.
@@ -167,7 +171,10 @@ fn strings(lang: Language) -> Strings {
             reset_all: "Khôi phục mặc định",
             about_prefix: "Phiên bản",
             update: "Kiểm tra cập nhật",
-            update_disabled_tip: "Chưa cấu hình kiểm tra cập nhật",
+            update_checking: "Đang kiểm tra…",
+            update_download: "Cập nhật",
+            update_downloading: "Đang tải…",
+            update_restart: "Khởi động lại",
         },
         Language::En => Strings {
             window_title: "uvi — Settings",
@@ -209,8 +216,76 @@ fn strings(lang: Language) -> Strings {
             reset_all: "Reset to defaults",
             about_prefix: "Version",
             update: "Check for updates",
-            update_disabled_tip: "Update check is not configured",
+            update_checking: "Checking…",
+            update_download: "Update",
+            update_downloading: "Downloading…",
+            update_restart: "Restart",
         },
+    }
+}
+
+/// EN: What clicking the update button does in the current manual-update state.
+/// VI: Hành động khi bấm nút cập nhật ở trạng thái cập nhật thủ công hiện tại.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateAction {
+    Check,
+    Download,
+    Apply,
+}
+
+/// EN: Label, enabled state, and action for the update button.
+/// VI: Nhãn, trạng thái bật/tắt và hành động của nút cập nhật.
+#[derive(Debug, PartialEq, Eq)]
+struct UpdateControls {
+    label: &'static str,
+    action: Option<UpdateAction>,
+    disabled: bool,
+}
+
+fn update_controls(view: &UpdateView, s: &Strings) -> UpdateControls {
+    let (label, action, disabled) = match view {
+        UpdateView::Idle | UpdateView::UpToDate | UpdateView::Error(_) => {
+            (s.update, Some(UpdateAction::Check), false)
+        }
+        UpdateView::Checking => (s.update_checking, None, true),
+        UpdateView::Available { .. } => (s.update_download, Some(UpdateAction::Download), false),
+        UpdateView::Downloading { .. } => (s.update_downloading, None, true),
+        UpdateView::Ready { .. } => (s.update_restart, Some(UpdateAction::Apply), false),
+    };
+    UpdateControls {
+        label,
+        action,
+        disabled,
+    }
+}
+
+fn update_status_text(view: &UpdateView, lang: Language) -> Option<String> {
+    match view {
+        UpdateView::Idle => None,
+        UpdateView::Checking => Some(match lang {
+            Language::Vi => "Đang kiểm tra cập nhật…".to_owned(),
+            Language::En => "Checking for updates…".to_owned(),
+        }),
+        UpdateView::UpToDate => Some(match lang {
+            Language::Vi => "Bạn đang dùng phiên bản mới nhất".to_owned(),
+            Language::En => "You are on the latest version".to_owned(),
+        }),
+        UpdateView::Available { version } => Some(match lang {
+            Language::Vi => format!("Có phiên bản {version} — bấm Cập nhật"),
+            Language::En => format!("Version {version} is available — click Update"),
+        }),
+        UpdateView::Downloading { version } => Some(match lang {
+            Language::Vi => format!("Đang tải bản {version}…"),
+            Language::En => format!("Downloading version {version}…"),
+        }),
+        UpdateView::Ready { version } => Some(match lang {
+            Language::Vi => format!("Đã tải bản {version} — bấm Khởi động lại để cập nhật"),
+            Language::En => format!("Version {version} is ready — click Restart to update"),
+        }),
+        UpdateView::Error(error) => Some(match lang {
+            Language::Vi => format!("Cập nhật thất bại: {error}"),
+            Language::En => format!("Update failed: {error}"),
+        }),
     }
 }
 
@@ -780,6 +855,11 @@ impl App for SettingsApp {
         let log_ok_message = log_deleted.map(|count| format!("{} ({count})", s.logs_deleted));
         let mut set_admin_to: Option<bool> = None;
         let mut reset_all = false;
+        let update_view = (self.host.update_state)();
+        let update_controls = update_controls(&update_view, &s);
+        let update_status = update_status_text(&update_view, lang);
+        let update_error = matches!(&update_view, UpdateView::Error(_));
+        let mut update_action: Option<UpdateAction> = None;
         {
             let cfg = &mut self.cfg;
             let key_vk = &mut self.key_vk;
@@ -1050,6 +1130,8 @@ impl App for SettingsApp {
                             Some((error, t.danger))
                         } else if let Some(error) = log_error.as_deref() {
                             Some((error, t.danger))
+                        } else if let Some(message) = update_status.as_deref() {
+                            Some((message, if update_error { t.danger } else { t.foreground }))
                         } else if admin_error {
                             Some((s.admin_mode_error, t.danger))
                         } else if autostart_error {
@@ -1090,12 +1172,16 @@ impl App for SettingsApp {
                                 }
                                 ui.row().items_center().gap(8).children(|ui| {
                                     ui.text(&about).text_sm().muted();
-                                    ui.button(s.update)
+                                    if ui
+                                        .button(update_controls.label)
                                         .small()
                                         .icon(IconName::Refresh)
-                                        .disabled(true)
-                                        .tooltip(s.update_disabled_tip)
-                                        .aria_label(s.update);
+                                        .disabled(update_controls.disabled)
+                                        .aria_label(update_controls.label)
+                                        .clicked()
+                                    {
+                                        update_action = update_controls.action;
+                                    }
                                 });
                             });
                     });
@@ -1107,6 +1193,16 @@ impl App for SettingsApp {
         }
         if open_logs {
             (self.host.open_logs)();
+        }
+        if let Some(action) = update_action {
+            match action {
+                UpdateAction::Check => (self.host.start_update_check)(),
+                UpdateAction::Download => (self.host.start_update_download)(),
+                UpdateAction::Apply => {
+                    let _ = (self.host.apply_update)();
+                }
+            }
+            ui.request_repaint();
         }
         if clear_logs {
             match (self.host.clear_logs)() {
@@ -1247,6 +1343,10 @@ mod tests {
             autostart_is_enabled: Box::new(|| false),
             set_autostart: Box::new(|_| true),
             apply_run_as_admin: Box::new(|_| AdminModeOutcome::Applied),
+            update_state: Box::new(|| UpdateView::Idle),
+            start_update_check: Box::new(|| {}),
+            start_update_download: Box::new(|| {}),
+            apply_update: Box::new(|| true),
             log: Box::new(|_| {}),
         }
     }
@@ -1273,6 +1373,9 @@ mod tests {
         assert_ne!(vi.theme_tip_system, en.theme_tip_system);
         assert_ne!(vi.reset_all, en.reset_all);
         assert_ne!(vi.update, en.update);
+        assert_ne!(vi.update_download, en.update_download);
+        assert_ne!(vi.update_restart, en.update_restart);
+        assert_ne!(vi.update_downloading, en.update_downloading);
         assert_eq!((vi.minimize, vi.close), ("Thu nhỏ", "Đóng"));
         assert_eq!((en.minimize, en.close), ("Minimize", "Close"));
         assert_eq!(vi.autostart, "Khởi động cùng Windows");
@@ -1285,6 +1388,162 @@ mod tests {
         assert_eq!(en.run_as_admin, "Run as administrator");
         assert_ne!(vi.admin_mode_error, en.admin_mode_error);
         assert_ne!(vi.admin_mode_restart, en.admin_mode_restart);
+    }
+
+    /// EN: Manual update states map to the right button/action/status without blocking the UI.
+    /// VI: Trạng thái cập nhật thủ công ánh xạ đúng nút/hành động/thông báo mà không chặn UI.
+    #[test]
+    fn u1_update_controls_cover_manual_states_and_languages() {
+        let vi = strings(Language::Vi);
+        let en = strings(Language::En);
+        assert_eq!(
+            (
+                update_controls(&UpdateView::Idle, &vi).label,
+                update_controls(&UpdateView::Idle, &vi).action,
+                update_controls(&UpdateView::Idle, &vi).disabled
+            ),
+            ("Kiểm tra cập nhật", Some(UpdateAction::Check), false)
+        );
+        assert_eq!(
+            update_controls(&UpdateView::Checking, &en),
+            UpdateControls {
+                label: "Checking…",
+                action: None,
+                disabled: true
+            }
+        );
+        assert_eq!(
+            update_controls(
+                &UpdateView::Available {
+                    version: "0.2.0".to_owned()
+                },
+                &vi
+            )
+            .action,
+            Some(UpdateAction::Download)
+        );
+        assert!(
+            update_controls(
+                &UpdateView::Downloading {
+                    version: "0.2.0".to_owned()
+                },
+                &en
+            )
+            .disabled
+        );
+        assert_eq!(
+            update_controls(
+                &UpdateView::Ready {
+                    version: "0.2.0".to_owned()
+                },
+                &en
+            )
+            .action,
+            Some(UpdateAction::Apply)
+        );
+        assert_eq!(
+            update_controls(&UpdateView::Error("loi".to_owned()), &vi).action,
+            Some(UpdateAction::Check)
+        );
+        assert_eq!(update_status_text(&UpdateView::Idle, Language::Vi), None);
+        assert_eq!(
+            update_status_text(
+                &UpdateView::Available {
+                    version: "0.2.0".to_owned()
+                },
+                Language::En
+            )
+            .as_deref(),
+            Some("Version 0.2.0 is available — click Update")
+        );
+        assert_eq!(
+            update_status_text(&UpdateView::UpToDate, Language::Vi).as_deref(),
+            Some("Bạn đang dùng phiên bản mới nhất")
+        );
+        assert_eq!(
+            update_status_text(&UpdateView::Error("loi".to_owned()), Language::Vi).as_deref(),
+            Some("Cập nhật thất bại: loi")
+        );
+    }
+
+    /// EN: Clicking the update button calls the host action matching the current manual state.
+    /// VI: Bấm nút cập nhật gọi đúng hành động host ứng với trạng thái thủ công hiện tại.
+    #[test]
+    fn u1_update_button_click_calls_host_check_download_apply() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("settings-update-click-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tao thu muc tam");
+        let state = Rc::new(RefCell::new(UpdateView::Idle));
+        let check_calls = Rc::new(Cell::new(0usize));
+        let download_calls = Rc::new(Cell::new(0usize));
+        let apply_calls = Rc::new(Cell::new(0usize));
+        let mut host = test_host(dir.join("config.toml"));
+        host.update_state = {
+            let state = Rc::clone(&state);
+            Box::new(move || state.borrow().clone())
+        };
+        host.start_update_check = {
+            let calls = Rc::clone(&check_calls);
+            Box::new(move || calls.set(calls.get() + 1))
+        };
+        host.start_update_download = {
+            let calls = Rc::clone(&download_calls);
+            Box::new(move || calls.set(calls.get() + 1))
+        };
+        host.apply_update = {
+            let calls = Rc::clone(&apply_calls);
+            Box::new(move || {
+                calls.set(calls.get() + 1);
+                true
+            })
+        };
+        let mut app = SettingsApp::new(host);
+        app.cfg.ui.language = Language::En;
+        let mut target =
+            cpui::Offscreen::new(WINDOW_WIDTH, WINDOW_HEIGHT, 1.0).expect("tao offscreen");
+        let mut ctx = cpui::Context::new(theme::light());
+
+        let click = |ctx: &mut cpui::Context,
+                     app: &mut SettingsApp,
+                     target: &mut cpui::Offscreen,
+                     label: &str| {
+            ctx.frame(target, app);
+            let button = ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .find_map(|(id, node)| {
+                    (node.role() == accesskit::Role::Button && node.label() == Some(label))
+                        .then_some(*id)
+                })
+                .unwrap_or_else(|| panic!("khong thay nut {label}"));
+            let request = accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: button,
+                data: None,
+            };
+            assert!(ctx.accessibility_action(request));
+            ctx.frame(target, app);
+        };
+
+        click(&mut ctx, &mut app, &mut target, "Check for updates");
+        assert_eq!(check_calls.get(), 1);
+        *state.borrow_mut() = UpdateView::Available {
+            version: "0.2.0".to_owned(),
+        };
+        click(&mut ctx, &mut app, &mut target, "Update");
+        assert_eq!(download_calls.get(), 1);
+        *state.borrow_mut() = UpdateView::Ready {
+            version: "0.2.0".to_owned(),
+        };
+        click(&mut ctx, &mut app, &mut target, "Restart");
+        assert_eq!(apply_calls.get(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// EN: Delete logs calls the host on the same click with no confirmation step and stores the count.

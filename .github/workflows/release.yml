@@ -75,6 +75,30 @@ jobs:
         shell: pwsh
         run: ./scripts/package-release.ps1 -SkipBuild
 
+      - name: Cài cryptography cho ký manifest cập nhật
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+          PIP_NO_INPUT: "1"
+        run: "python -m pip install --require-hashes --only-binary=:all: -r scripts/requirements-signing.txt"
+
+      - name: Ký manifest cập nhật (Ed25519)
+        env:
+          UVI_UPDATE_SIGNING_KEY: ${{ secrets.UVI_UPDATE_SIGNING_KEY }}
+        run: python scripts/sign-update.py sign dist/update.json --key-env UVI_UPDATE_SIGNING_KEY
+
+      - name: Xác minh chữ ký manifest bằng khóa công khai nhúng
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $publicKey = (Get-Content -LiteralPath 'scripts/update-public-key.hex' -Raw).Trim()
+          if ($publicKey -notmatch '^[0-9a-f]{64}$') {
+            throw 'Khoa cong khai cap nhat trong scripts/update-public-key.hex khong hop le.'
+          }
+          python scripts/sign-update.py verify dist/update.json --public-key-hex $publicKey
+          if ($LASTEXITCODE -ne 0) {
+            throw "Xac minh chu ky manifest that bai (exit code $LASTEXITCODE)."
+          }
+
       - name: Tạo GitHub Release
         shell: pwsh
         env:
@@ -85,21 +109,21 @@ jobs:
           $artifactBase = "uvi-v$version-windows-x64"
           $files = @(
             "dist/$artifactBase.zip",
-            "dist/$artifactBase.zip.sha256"
+            "dist/$artifactBase.zip.sha256",
+            "dist/update.json",
+            "dist/update.json.sig"
           )
           foreach ($file in $files) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
               throw "Thieu artefact: $file"
             }
           }
-          $arguments = @(
-            'release', 'create', "v$version",
-            $files[0], $files[1],
+          $arguments = @('release', 'create', "v$version") + $files + @(
             '--title', "uvi v$version",
             '--generate-notes',
             '--verify-tag'
           )
-          if ($version.Contains('-')) {
+          if ($version.Split('+')[0].Contains('-')) {
             $arguments += '--prerelease'
           }
           & gh @arguments

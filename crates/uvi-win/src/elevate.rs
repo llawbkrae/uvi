@@ -3,6 +3,7 @@
 
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Com::{
@@ -22,28 +23,25 @@ use windows::core::{BSTR, GUID, Interface, PCWSTR, w};
 use crate::WinError;
 use crate::com::ComGuard;
 
-/// EN: Second and last startup flag allowed by D25; new instance waits for the old mutex owner.
-/// VI: Cờ khởi động thứ hai và cuối cùng được D25 cho phép; bản mới chờ bản cũ nhả mutex.
+/// EN: Internal flag for the elevated relaunch; the successor waits for the old mutex owner.
+/// VI: Cờ nội bộ cho khởi động lại elevated; bản kế nhiệm chờ chủ mutex cũ nhả ra.
 pub const ADMIN_RESTART_FLAG: &str = "--admin-restart";
+/// EN: Internal flag for the post-update successor; it waits for the old mutex owner.
+/// VI: Cờ nội bộ cho bản kế nhiệm sau cập nhật; bản này chờ chủ mutex cũ thoát.
+pub const UPDATE_RESTART_FLAG: &str = "--update-restart";
 
 fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// EN: Starts a new elevated instance of this executable with `--admin-restart`.
-/// VI: Khởi chạy bản elevated mới của chính exe này kèm `--admin-restart`.
-pub fn relaunch_as_admin() -> Result<(), WinError> {
-    let exe = std::env::current_exe().map_err(|_| WinError::NoShell)?;
+fn launch_executable(exe: &Path, verb: PCWSTR, flag: &str) -> Result<(), WinError> {
     let file = wide(exe.as_os_str());
-    let params: Vec<u16> = ADMIN_RESTART_FLAG
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let params: Vec<u16> = flag.encode_utf16().chain(std::iter::once(0)).collect();
     let _com = ComGuard::new();
     let mut info = SHELLEXECUTEINFOW {
         cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>()).map_err(|_| WinError::NoShell)?,
         fMask: SEE_MASK_NOCLOSEPROCESS,
-        lpVerb: w!("runas"),
+        lpVerb: verb,
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(params.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
@@ -60,6 +58,19 @@ pub fn relaunch_as_admin() -> Result<(), WinError> {
         }
     }
     Ok(())
+}
+
+/// EN: Starts a new elevated instance of this executable with `--admin-restart`.
+/// VI: Khởi chạy bản elevated mới của chính exe này kèm `--admin-restart`.
+pub fn relaunch_as_admin() -> Result<(), WinError> {
+    let exe = std::env::current_exe().map_err(|_| WinError::NoShell)?;
+    launch_executable(&exe, w!("runas"), ADMIN_RESTART_FLAG)
+}
+
+/// EN: Starts the replaced executable with `--update-restart` and inherits the current token.
+/// VI: Khởi chạy exe đã được thay thế kèm `--update-restart` và kế thừa token hiện tại.
+pub fn relaunch_for_update(exe: &Path) -> Result<(), WinError> {
+    launch_executable(exe, PCWSTR::null(), UPDATE_RESTART_FLAG)
 }
 
 fn variant_i4(value: i32) -> VARIANT {

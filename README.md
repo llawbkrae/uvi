@@ -43,7 +43,7 @@ Sau khi chạy, biểu tượng V/E nằm ở khay hệ thống (Windows 11 có 
 - **Mở Settings:** nhấp chuột phải biểu tượng khay rồi chọn **Mở**. Menu khay chỉ có **Mở** và **Thoát**.
 - **Thoát hẳn:** nhấp chuột phải biểu tượng khay rồi chọn **Thoát**. Thoát ứng dụng không tự tắt mục tự khởi động.
 - **Thiết lập thường dùng:** bảng mã, kiểu đặt dấu, tổ hợp chuyển V/E, chế độ mặc định khi khởi động, tiếng bíp khi chuyển, ngôn ngữ và giao diện của Settings. Chữ **Reset** cạnh một hàng đưa hàng đó về mặc định. **Khôi phục mặc định** đưa toàn bộ cấu hình về mặc định, đồng thời tắt **Khởi động cùng Windows** và tắt chế độ Quản trị viên (khi lưu cấu hình thành công).
-- **Cập nhật thủ công:** nút **Kiểm tra cập nhật** trong Settings đang bị tắt. Để cập nhật, hãy thoát `uvi`, tải ZIP mới, giải nén và thay `uvi.exe`, giữ lại `config.toml`, rồi chạy lại.
+- **Cập nhật thủ công:** trong Settings, bấm **Kiểm tra cập nhật**. `uvi` chỉ gọi GitHub Releases khi bạn bấm; không tự kiểm tra lúc khởi động hay định kỳ. Nếu có bản mới, bấm **Cập nhật** để tải gói ZIP, xác minh manifest có chữ ký Ed25519 và SHA-256, rồi bấm **Khởi động lại** để thay cả gói (giữ nguyên `config.toml` và file lạ). Cần quyền ghi vào thư mục cài đặt; nếu cài trong Program Files, hãy bật **Chạy dưới quyền Quản trị viên** hoặc chạy `uvi.exe` bằng quyền Quản trị viên trước khi cập nhật. Các tệp `*.uvi-old` được giữ để khôi phục thủ công nếu bản mới gặp sự cố; có thể xoá chúng khi đã chạy ổn định. Cách cũ (tải ZIP từ trang Releases, tự giải nén và thay `uvi.exe`) vẫn dùng được.
 
 ## Cấu hình và log
 
@@ -64,7 +64,7 @@ Cấu hình mặc định khi cài mới:
 
 ### Cách `uvi` hoạt động
 
-`uvi` dùng hook bàn phím toàn cục `WH_KEYBOARD_LL` — cơ chế của Windows cho phép ứng dụng xem phím trước khi ứng dụng đích nhận — rồi gửi ký tự thay thế bằng `SendInput`. Ứng dụng không tiêm DLL vào tiến trình khác, không cài TSF/IME, không mở cổng mạng, không có telemetry (thu thập dữ liệu sử dụng từ máy người dùng) hay tự cập nhật. Toàn bộ chỉ là một tiến trình `uvi.exe`, không có dịch vụ nền hay tiến trình phụ.
+`uvi` dùng hook bàn phím toàn cục `WH_KEYBOARD_LL` — cơ chế của Windows cho phép ứng dụng xem phím trước khi ứng dụng đích nhận — rồi gửi ký tự thay thế bằng `SendInput`. Ứng dụng không tiêm DLL vào tiến trình khác, không cài TSF/IME, không mở cổng lắng nghe và không có telemetry (thu thập dữ liệu sử dụng từ máy người dùng). `uvi` không tự động kiểm tra hay tự cài cập nhật; chỉ khi bạn bấm **Kiểm tra cập nhật** / **Cập nhật** trong Settings, ứng dụng mới mở kết nối HTTPS tới repo GitHub Releases cố định (`api.github.com`, `github.com`) cùng host CDN mà GitHub chuyển hướng tới, để lấy metadata/tải gói và xác minh chữ ký manifest Ed25519 + SHA-256; ứng dụng không gửi token hay dữ liệu người dùng. Bình thường chỉ có một tiến trình `uvi.exe`, không có dịch vụ nền hay tiến trình phụ; riêng lúc khởi động lại để cập nhật (hoặc đổi quyền), bản cũ và bản mới bàn giao trong vài giây và dùng chung mutex một-instance.
 
 ### Ghi log phím
 
@@ -95,7 +95,7 @@ Mặc định **tắt**. Khi bật mà không kèm Quản trị viên, `uvi` th�
 1. Mở Settings (nhấp chuột phải biểu tượng khay → **Mở**). Nếu `uvi` nằm trong Program Files, hãy mở bằng quyền Quản trị viên để đổi được thiết lập.
 2. Tắt **Khởi động cùng Windows**; tắt **Chạy dưới quyền Quản trị viên** nếu đang bật. Ứng dụng có thể hỏi UAC và tự mở lại ở quyền thường.
 3. Chọn **Thoát** trong menu chuột phải của biểu tượng khay.
-4. Xoá thư mục đã giải nén (`uvi.exe`, `config.toml`, các file giấy phép…).
+4. Xoá thư mục đã giải nén (`uvi.exe`, `config.toml`, các file giấy phép, các tệp `*.uvi-old` nếu có…).
 5. Tuỳ chọn: xoá `%LOCALAPPDATA%\uvi\logs`, hoặc bấm **Xoá log** trong Settings trước khi thoát.
 
 Nếu không mở được ứng dụng: dùng Registry Editor xoá giá trị `uvi` trong `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; mở Task Scheduler, kiểm tra task `uvi` trong Task Scheduler Library có trỏ tới `uvi.exe` cũ của bạn không rồi xoá task đó; sau đó xoá thư mục ứng dụng và log như trên.

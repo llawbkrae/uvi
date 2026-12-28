@@ -20,21 +20,25 @@ Build Tools và Windows SDK. `Cargo.toml` khai báo mức tối thiểu, `rust-t
 | `uvi-lang` | Kiểu dữ liệu từ đang gõ, phân tích, modifier, đặt dấu, dựng chữ, bảng mã — thuần |
 | `uvi-session` | Trạng thái V/E, `on_key`, `Effect`, biên từ, commit, backspace — thuần |
 | `uvi-config` | Đọc, ghi `config.toml`, giá trị mặc định và kiểm tra cấu hình |
-| `uvi-win` | Lớp Win32 duy nhất: hook bàn phím, xuất ký tự, khay, phím tắt, tự khởi động, nâng quyền, log |
+| `uvi-update` | Chính sách cập nhật thuần: manifest ký Ed25519, semver, SHA-256, allowlist ZIP — thuần |
+| `uvi-win` | Lớp Win32 duy nhất: hook bàn phím, xuất ký tự, khay, phím tắt, tự khởi động, nâng quyền, log, HTTPS WinHTTP, khởi chạy lại sau cập nhật |
 | `uvi-settings` | Cửa sổ Settings bằng CPUI, chạy trong cùng `uvi.exe` |
-| `uvi-app` | Binary `uvi.exe`: ghép engine, phiên gõ, cấu hình, hook và UI |
+| `uvi-app` | Binary `uvi.exe`: ghép engine, phiên gõ, cấu hình, hook, UI và dịch vụ cập nhật thủ công |
 | `uvi-selftest` | Harness kiểm thử transport thật; không phải binary sản phẩm |
 
 Hướng phụ thuộc giữa các crate là một chiều: `uvi-lang` không phụ thuộc crate nội bộ nào;
 `uvi-session`, `uvi-config` → `uvi-lang`; `uvi-win` → `uvi-session`; `uvi-settings` → `uvi-config`
-và CPUI; `uvi-selftest` → `uvi-session`, `uvi-win`; `uvi-app` → bốn crate ghép sản phẩm. Không tạo
+và CPUI; `uvi-update` không phụ thuộc crate nội bộ nào; `uvi-selftest` → `uvi-session`, `uvi-win`;
+`uvi-app` → `uvi-config`, `uvi-session`, `uvi-win`, `uvi-settings`, `uvi-update`. Không tạo
 vòng phụ thuộc, không đưa Win32 vào crate thuần, không dồn logic engine hoặc UI vào `uvi-app`.
 
 ## 3. Luật kiến trúc
 
-- **Một binary, một process.** Sản phẩm là `uvi.exe`; không thêm CLI, subcommand hay tiến trình con.
-  Chỉ `--startup` và `--admin-restart` là cờ nội bộ hiện hành. Cơ chế tự khởi động lại khi bật/tắt
-  chế độ quản trị viên là ngoại lệ hẹp; không mở rộng thành cơ chế spawn hay tự cập nhật chung.
+- **Một binary, một process bình thường.** Sản phẩm là `uvi.exe`; không thêm CLI, subcommand hay tiến trình con.
+  Các cờ nội bộ hiện hành: `--startup`, `--admin-restart`, `--update-restart`. Hai ngoại lệ hẹp được phép
+  khởi chạy lại chính exe: bật/tắt chế độ quản trị viên và hoàn tất cập nhật thủ công; bản kế nhiệm chờ
+  mutex một-instance. Trong lúc bàn giao có thể có hai tiến trình `uvi.exe` trong thời gian ngắn, không
+  có helper, service hay cơ chế spawn chung nào khác.
 - **Không TSF, không IPC hoặc shared memory mới.** COM chỉ được dùng trong `uvi-win` cho
   Task Scheduler và shell dispatch hạ quyền. Không thêm COM/TSF cho UI, engine hay tích hợp ứng dụng.
 - **`uvi-lang` và `uvi-session` là crate thuần.** Không dùng `windows`, `std::fs`, `std::net`,
@@ -50,8 +54,9 @@ vòng phụ thuộc, không đưa Win32 vào crate thuần, không dồn logic e
   đổi framework hoặc tạo event loop CPUI thứ hai khi chưa có yêu cầu. Giữ khởi tạo theo nhu cầu:
   không tạo CPUI trước yêu cầu mở Settings đầu tiên (kể cả lần tự mở sau khởi động); event loop chạy
   trên main thread và chỉ được tạo một lần cho mỗi process. UI lỗi không được làm chết hook/khay.
-- **Không thêm thread ứng dụng hoặc async.** Ba thread do ứng dụng tạo là main/tray, hook và worker
-  cấu hình; thread nội bộ của CPUI/winit không tính. Không dùng `tokio`.
+- **Không thêm thread thường trực hoặc async.** Ba thread thường trực do ứng dụng tạo là main/tray, hook và worker
+  cấu hình; thread nội bộ của CPUI/winit không tính. Ngoại lệ hẹp: một thread `update` ngắn hạn chỉ được tạo khi
+  người dùng bấm kiểm tra/tải cập nhật, tự kết thúc sau thao tác; không polling, không chạy nền. Không dùng `tokio`.
 - **`unsafe` chỉ thuộc `uvi-win`.** Mỗi khối phải có `// SAFETY:` song ngữ giải thích vì sao hợp lệ.
   Ngoại lệ duy nhất là test đếm cấp phát `crates/uvi-lang/tests/no_alloc.rs`, không nằm trong binary.
 - **Dependency phải có lý do.** Không thêm crate nếu vài dòng mã đủ dùng. Kiểm tra giấy phép của
@@ -64,7 +69,11 @@ vòng phụ thuộc, không đưa Win32 vào crate thuần, không dồn logic e
   injected của chính mình, không bỏ qua mọi sự kiện injected.
 - Log mặc định tắt. Khi bật, ghi vào `%LOCALAPPDATA%\uvi\logs\`; không log nội dung ô mật khẩu.
   Không tắt các biện pháp bảo vệ hiện có chỉ để tiện chẩn đoán.
-- Ứng dụng không có mạng, telemetry hay tự cập nhật. Không thêm các chức năng đó khi chưa được yêu cầu.
+- Ứng dụng không có telemetry và không tự động kiểm tra/cài cập nhật. Ngoại lệ duy nhất là cập nhật thủ công:
+  khi người dùng bấm trong Settings, app được gọi HTTPS tới repo GitHub Releases cố định (`llawbkrae/uvi`) và
+  host CDN do GitHub chuyển hướng tới để lấy release, manifest, chữ ký và gói ZIP; không gọi mạng nào khác, không gửi token hay dữ liệu
+  người dùng. Mọi gói phải qua chữ ký manifest Ed25519 + SHA-256 + allowlist ZIP trước khi thay tệp; lỗi phải
+  giữ nguyên bản cài.
 - Chạy `uvi.exe` hoặc `uvi-selftest` có cài hook bàn phím chỉ khi được phép và đã hiểu tác động:
   nó có thể xung đột với bộ gõ khác, đụng cấu hình, autostart hoặc Scheduled Task thật. Dùng môi
   trường/cấu hình cô lập khi cần thử; không xoá hay sửa thiết lập người dùng để làm test xanh.
@@ -106,5 +115,29 @@ hành vi hook. Sau khi chạy thử phải dọn tiến trình, hook và autosta
 - Mã `uvi` theo **MITNC-1.0 (MIT + NO CLAUDE)**, source-available chứ không phải OSI open source.
   CPUI/Winc và dependency giữ giấy phép riêng; giữ nguyên `LICENSE`, `third_party/cpui/LICENSE` và
   `third_party/cpui/NOTICE`. Không đổi giấy phép dự án hay gỡ thông báo bên thứ ba khi chưa được duyệt.
+- Release cập nhật được ký manifest bằng Ed25519; khóa riêng chỉ ở secret `UVI_UPDATE_SIGNING_KEY` hoặc ngoài
+  repo, không commit/in ra; khóa công khai ở `scripts/update-public-key.hex` (được nhúng vào `uvi-update`) phải
+  khớp khóa dùng khi phát hành.
 - Mơ hồ hoặc mâu thuẫn về phạm vi, hành vi hay dữ liệu: hỏi trước khi mở rộng. Nêu rõ giới hạn và
   phần chưa kiểm chứng khi bàn giao.
+
+## 8. Phát hành bản mới
+
+Workflow release (`.github/workflows/release.yml`) tạo ZIP, `.sha256`, `update.json` rồi ký
+`update.json` bằng Ed25519. Cần cấu hình secret `UVI_UPDATE_SIGNING_KEY` trên GitHub chứa khóa
+riêng Ed25519 PKCS#8 PEM (không mật khẩu); khóa công khai trong `scripts/update-public-key.hex`
+(được nhúng vào `uvi-update`) phải khớp khóa dùng khi ký.
+
+Chạy một lần để tạo khóa (giữ khóa riêng ngoài repo, không commit hay in ra):
+
+```powershell
+python -m pip install cryptography
+python scripts/sign-update.py generate-key --out "$env:USERPROFILE\.config\uvi\update-signing-key.pem"
+```
+
+Lệnh in ra khóa công khai dạng hex; ghi giá trị đó vào `scripts/update-public-key.hex` nếu đổi
+khóa. Đưa nội dung khóa riêng vào secret `UVI_UPDATE_SIGNING_KEY`. Có thể chạy
+`./scripts/package-release.ps1 -SkipBuild` rồi ký thử cục bộ bằng
+`python scripts/sign-update.py sign dist/update.json --key-file <đường-dẫn-khóa>`; workflow mới là
+nơi ký bản phát hành chính thức. Workflow cài dependency ký từ `scripts/requirements-signing.txt`
+(ghim phiên bản + hash) và xác minh chữ ký bằng khóa công khai nhúng trước khi tạo release.

@@ -1,0 +1,28 @@
+[package]
+name = "uvi-update"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+description = "Chinh sach cap nhat thuan: manifest, semver, xac minh chu ky/SHA-256, allowlist goi ZIP"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Xác minh chữ ký Ed25519 của manifest; không tự viết mật mã.
+ed25519-dalek = "2.1.1"
+# Mã hoá/giải mã hex cho khóa, chữ ký và SHA-256.
+hex = "0.4"
+# So sánh và chọn phiên bản theo semver, kể cả prerelease.
+semver = "1"
+# Đọc/ghi manifest JSON có kiểm soát trường.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# SHA-256 cho gói ZIP.
+sha2 = "0.10"
+# Lỗi có Display/Error cho crate thuần.
+thiserror = "2"
+# Chỉ đọc ZIP nén deflate; tắt các codec không cần thiết.
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }

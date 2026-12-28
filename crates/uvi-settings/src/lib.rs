@@ -30,6 +30,19 @@ pub enum AdminModeOutcome {
     RestartRequired,
 }
 
+/// EN: Manual update state shown by Settings; the host owns all network and file work.
+/// VI: Trạng thái cập nhật thủ công hiển thị trong Settings; host đảm nhận mọi việc mạng và tệp.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateView {
+    Idle,
+    Checking,
+    UpToDate,
+    Available { version: String },
+    Downloading { version: String },
+    Ready { version: String },
+    Error(String),
+}
+
 /// EN: Host services supplied by `uvi-app` (path, version/build for About, log folder, logging).
 /// VI: Dịch vụ host do `uvi-app` cung cấp (đường dẫn, version/build cho About, thư mục log, ghi log).
 pub struct SettingsHost {
@@ -63,6 +76,18 @@ pub struct SettingsHost {
     /// EN: D25 — applies the persistent admin-mode choice (may relaunch uvi and quit this process).
     /// VI: D25 — áp dụng lựa chọn chế độ Quản trị viên thường trực (có thể khởi động lại uvi và thoát tiến trình này).
     pub apply_run_as_admin: Box<dyn FnMut(bool) -> AdminModeOutcome>,
+    /// EN: Reads the current manual-update state without blocking.
+    /// VI: Đọc trạng thái cập nhật thủ công hiện tại mà không chặn.
+    pub update_state: Box<dyn Fn() -> UpdateView>,
+    /// EN: Starts a manual update check on the background update worker.
+    /// VI: Bắt đầu kiểm tra cập nhật thủ công trên luồng cập nhật nền.
+    pub start_update_check: Box<dyn FnMut()>,
+    /// EN: Starts downloading the verified update previously found by a check.
+    /// VI: Bắt đầu tải bản cập nhật đã được kiểm tra trước đó.
+    pub start_update_download: Box<dyn FnMut()>,
+    /// EN: Applies the downloaded update and requests restart; returns true on success.
+    /// VI: Áp dụng bản cập nhật đã tải và yêu cầu khởi động lại; trả true khi thành công.
+    pub apply_update: Box<dyn FnMut() -> bool>,
     /// EN: Writes a one-line diagnostic to the app log.
     /// VI: Ghi một dòng chẩn đoán vào log ứng dụng.
     pub log: Box<dyn FnMut(&str)>,
@@ -123,6 +148,12 @@ pub fn notify_mode_changed() {
 /// EN: Wakes CPUI so an open Settings window reloads the draft and repaints after a config change.
 /// VI: Đánh thức CPUI để cửa sổ Settings đang mở đọc lại bản nháp và vẽ lại sau khi config đổi.
 pub fn notify_config_changed() {
+    wake_loop();
+}
+
+/// EN: Wakes CPUI so Settings repaints after the update worker changes state.
+/// VI: Đánh thức CPUI để Settings vẽ lại sau khi luồng cập nhật đổi trạng thái.
+pub fn notify_update_changed() {
     wake_loop();
 }
 

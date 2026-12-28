@@ -9,7 +9,10 @@ Mặc định script chạy `cargo build --release --locked` trước khi đóng
 đã build riêng nên gọi với -SkipBuild (-NoBuild là alias). Kết quả:
     dist/uvi-v<version>-windows-x64.zip
     dist/uvi-v<version>-windows-x64.zip.sha256
+    dist/update.json
 Thiếu bất kỳ tệp bắt buộc nào thì script dừng với lỗi; không ký số, không tải lên.
+Workflow release ký dist/update.json sau bước này để tạo dist/update.json.sig; script xóa
+chữ ký cũ (nếu có) để không bao giờ còn chữ ký lệch với manifest/ZIP mới.
 #>
 [CmdletBinding()]
 param(
@@ -72,6 +75,8 @@ try {
     New-Item -ItemType Directory -Path $distDir -Force | Out-Null
     $zipPath = Join-Path $distDir "$artifactBase.zip"
     $shaPath = "$zipPath.sha256"
+    $manifestPath = Join-Path $distDir 'update.json'
+    $signaturePath = "$manifestPath.sig"
 
     $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("uvi-package-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
@@ -87,6 +92,13 @@ try {
     }
     if (Test-Path -LiteralPath $shaPath) {
         Remove-Item -LiteralPath $shaPath -Force
+    }
+    # Xóa manifest và chữ ký cũ để tránh upload chữ ký stale hoặc lệch với ZIP mới.
+    if (Test-Path -LiteralPath $manifestPath) {
+        Remove-Item -LiteralPath $manifestPath -Force
+    }
+    if (Test-Path -LiteralPath $signaturePath) {
+        Remove-Item -LiteralPath $signaturePath -Force
     }
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Optimal
 
@@ -115,8 +127,24 @@ try {
     $shaContent = "$hash  $zipName`n"
     [System.IO.File]::WriteAllText($shaPath, $shaContent, [System.Text.UTF8Encoding]::new($false))
 
+    # Manifest cập nhật theo hợp đồng app đọc: giữ đúng thứ tự trường bằng [ordered].
+    $manifest = [ordered]@{
+        schema     = 1
+        version    = $version
+        tag        = "v$version"
+        prerelease = $version.Split('+')[0].Contains('-')
+        asset      = [ordered]@{
+            name   = $zipName
+            size   = (Get-Item -LiteralPath $zipPath).Length
+            sha256 = $hash
+        }
+    }
+    $manifestJson = ConvertTo-Json -InputObject $manifest -Depth 4
+    [System.IO.File]::WriteAllText($manifestPath, $manifestJson, [System.Text.UTF8Encoding]::new($false))
+
     Write-Host "Da tao ZIP: $zipPath"
     Write-Host "Da tao SHA-256: $shaPath"
+    Write-Host "Da tao manifest cap nhat: $manifestPath"
     Write-Host "SHA-256: $hash"
 }
 finally {

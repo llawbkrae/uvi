@@ -38,6 +38,7 @@ pub mod hotkey;
 pub mod input;
 pub mod integrity;
 pub mod log;
+pub mod net;
 pub mod output;
 pub mod raw_input;
 pub mod registry;
@@ -76,6 +77,14 @@ pub enum WinError {
     NoReplay,
     #[error("khong dat duoc nhan High cho tep thuc thi (Win32 {0})")]
     NoHighIntegrity(u32),
+    #[error("khong ket noi duoc mang")]
+    NoNetwork,
+    #[error("URL khong hop le hoac khong dung HTTPS")]
+    InsecureUrl,
+    #[error("HTTP tra ve ma {0}")]
+    HttpStatus(u32),
+    #[error("phan hoi mang qua lon")]
+    ResponseTooLarge,
 }
 
 /// EN: Build date (UTC, YYYY-MM-DD) stamped by `build.rs`; shared with I16 / Settings About.
