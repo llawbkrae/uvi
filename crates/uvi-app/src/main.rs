@@ -68,6 +68,9 @@ thread_local! {
     /// EN: D15 — modifier-only chord state owned by the hook thread (R12, no locks/heap).
     /// VI: D15 — trạng thái tổ hợp chỉ modifier của thread hook (R12, không lock/heap).
     static CHORD_TRACKER: Cell<hotkey::ChordTracker> = const { Cell::new(hotkey::ChordTracker::new()) };
+    /// EN: Last foreground/mouse invalidation epoch seen by the hook thread.
+    /// VI: Epoch vô hiệu hoá do đổi foreground/click chuột gần nhất mà thread hook đã thấy.
+    static LAST_HISTORY_EPOCH: Cell<u64> = const { Cell::new(0) };
 }
 
 /// EN: Maps the configured appearance to the Win32 tray menu theme.
@@ -329,6 +332,11 @@ fn run_hook() {
 /// VI: Xoá trạng thái tổ hợp chỉ modifier sau khi màn hình khoá/desktop bảo mật che mất sự kiện nhả phím.
 fn reset_chord_tracker() {
     CHORD_TRACKER.with(|cell| cell.set(hotkey::ChordTracker::new()));
+    SESSION.with(|cell| {
+        if let Ok(mut st) = cell.try_borrow_mut() {
+            st.forget_history();
+        }
+    });
 }
 
 /// EN: Effective hotkey from config; `vk = 0` is modifier-only (detected by the hook).
@@ -1169,6 +1177,13 @@ fn on_hook_key(ev: KeyEvent, info: hook::KeyEventInfo) -> hook::KeyAction {
         let Ok(mut st) = cell.try_borrow_mut() else {
             return;
         };
+        // EN: Focus changes and mouse button-downs bump the epoch; forget stale word snapshots.
+        // VI: Đổi focus và nhấn nút chuột tăng epoch; quên snapshot từ cũ trước khi xử lý phím.
+        let epoch = hook::history_epoch();
+        let epoch_changed = LAST_HISTORY_EPOCH.with(|last| last.replace(epoch) != epoch);
+        if epoch_changed {
+            st.forget_history();
+        }
         in_vn = st.is_vn();
         if debug {
             live_len_before = u32::try_from(st.live_len()).unwrap_or(u32::MAX);

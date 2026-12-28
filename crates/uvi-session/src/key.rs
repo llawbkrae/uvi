@@ -27,20 +27,27 @@ pub fn on_key(st: &mut SessionState, ev: KeyEvent, ctx: &Context) -> SmallVec<[E
     }
 
     match ev.key {
-        Key::Char(c) if Key::is_word_char(c) => out.push(st.push_char(c, ctx.render)),
+        Key::Char(c) if Key::is_word_char(c) => out.push(st.on_word_char(c, ctx.render)),
 
         // Space va dau cau: ket thuc tu, va app tu chen ky tu do — khong can SendInput.
         Key::Char(_) => {
-            st.commit(1);
+            st.on_terminator();
             out.push(Effect::Pass);
         }
 
         Key::Backspace => out.push(st.backspace(ctx.render)),
 
-        // EN: ArrowLeft may first walk back through the trailing gap of the last committed word.
-        // VI: ArrowLeft có thể lùi trước qua phần gap sau từ đã chốt gần nhất.
+        // EN: ArrowLeft walks back through tracked words, gaps and delimiters.
+        // VI: ArrowLeft lùi qua các từ, gap và dấu kết thúc đã được theo dõi.
         Key::ArrowLeft => {
-            if !st.cursor_left_over_gap() {
+            let _ = st.arrow_left();
+            out.push(Effect::Pass);
+        }
+
+        // EN: ArrowRight walks forward inside the tracked region; outside it history is dropped.
+        // VI: ArrowRight tiến trong vùng đã theo dõi; ra ngoài thì lịch sử bị bỏ.
+        Key::ArrowRight => {
+            if !st.arrow_right() {
                 st.commit_then_drop();
             }
             out.push(Effect::Pass);
@@ -50,7 +57,6 @@ pub fn on_key(st: &mut SessionState, ev: KeyEvent, ctx: &Context) -> SmallVec<[E
         // VI: Các phím con trỏ/chế độ khác rời vùng từ đã biết -> bỏ lịch sử (docs/09 ca #15).
         Key::Enter
         | Key::Tab
-        | Key::ArrowRight
         | Key::ArrowUp
         | Key::ArrowDown
         | Key::Home

@@ -64,16 +64,20 @@ fn docs09_15_history_survives_one_space_only_as_far_as_gap() {
 }
 
 #[test]
-fn docs09_15_arrow_drops_history() {
+fn docs09_15_arrow_keeps_known_word_editable() {
     let mut ed = Editor::classic();
     ed.type_str("as");
     ed.key(Key::Char(' '));
     ed.key(Key::Backspace); // xoa khoang trang, tu da sat con tro
-    ed.key(Key::ArrowLeft); // con tro roi khoi vung tu
+    ed.key(Key::ArrowLeft); // con tro vao trong tu nhung van trong vung da biet
+    ed.key(Key::ArrowRight); // tro lai cuoi tu
 
-    ed.key(Key::ArrowRight);
     let fx = ed.key(Key::Backspace);
-    assert_eq!(fx, vec![Effect::Pass], "khong con chac con tro o dau");
+    assert!(matches!(
+        fx.as_slice(),
+        [Effect::Replace { backspaces: 1, text }] if text.is_empty()
+    ));
+    assert_eq!(ed.text, "");
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! EN: The raw log still recomputes live text; D17 freezes a tail, D18/D19 reopen raw-key state.
 //! VI: Log phím thô vẫn tính lại chữ đang gõ; D17 đóng băng phần đuôi, D18/D19 mở lại trạng thái log.
 
-use arrayvec::ArrayString;
+use arrayvec::{ArrayString, ArrayVec};
 use uvi_lang::render::MAX_OUT;
 use uvi_lang::{RenderCfg, TypedKey, TypedWord};
 
@@ -17,34 +17,28 @@ use crate::effect::{Effect, diff};
 /// VI: Quá khoảng cách này thì không còn chắc chữ đã chốt nằm ngay trước con trỏ, nên bỏ lịch sử.
 pub const MAX_GAP: u8 = 8;
 
-/// EN: Committed text plus gap/restore state used by Backspace (docs/09 case #15).
-/// VI: Chữ đã chốt kèm gap/trạng thái khôi phục dùng cho Backspace (docs/09 ca #15).
+/// EN: Maximum number of recently committed words kept in RAM for keyboard navigation.
+/// VI: Số từ vừa chốt tối đa được giữ trong RAM cho điều hướng bàn phím.
+pub const MAX_HISTORY_WORDS: usize = 8;
+
+/// EN: One committed word snapshot: raw keys, display prefix/suffix and gap after it.
+/// VI: Một snapshot từ đã chốt: phím thô, tiền tố/hậu tố hiển thị và gap sau nó.
 #[derive(Clone, Debug)]
-pub(crate) struct History {
-    /// EN: Rendered text shown at commit time (snapshot, not re-rendered after config changes).
-    /// VI: Chuỗi chữ đang hiển thị lúc chốt (snapshot, không render lại khi config đổi).
-    pub text: ArrayString<MAX_OUT>,
-    /// EN: Pass-through characters typed after commit; 0 means the text is adjacent to the cursor.
-    /// VI: Số ký tự đi qua sau khi chốt; 0 nghĩa là chữ đang sát con trỏ.
-    pub gap: u8,
-    /// EN: Composition state saved so deleting the last pass-through delimiter can reopen the word.
-    /// VI: Trạng thái soạn đã lưu để xoá dấu kết thúc cuối có thể mở lại từ.
-    restore: Option<Restore>,
+pub(crate) struct Entry {
+    word: TypedWord,
+    frozen: ArrayString<MAX_OUT>,
+    shadow: ArrayString<MAX_OUT>,
+    /// EN: Delimiter chars following the word before the next tracked word/caret.
+    /// VI: Ký tự kết thúc theo sau từ trước từ được ghi kế tiếp/con trỏ.
+    gap: u8,
 }
 
-/// EN: State needed to resume composition after Space/punctuation is removed by Backspace.
-/// VI: Trạng thái cần để soạn tiếp sau khi Space/dấu câu bị Backspace xoá.
-#[derive(Clone, Debug)]
-struct Restore {
-    /// EN: Raw key log of the active suffix at commit time.
-    /// VI: Log phím thô của hậu tố đang soạn lúc chốt.
-    word: TypedWord,
-    /// EN: Frozen display prefix that preceded the active suffix.
-    /// VI: Tiền tố hiển thị đã đóng băng trước hậu tố đang soạn.
-    frozen: ArrayString<MAX_OUT>,
-    /// EN: Rendered active suffix at commit time (snapshot; config may change later).
-    /// VI: Hậu tố đang soạn đã render lúc chốt (snapshot; config có thể đổi sau đó).
-    shadow: ArrayString<MAX_OUT>,
+/// EN: Cursor position inside one tracked entry: `offset` counts chars from its word start.
+/// VI: Vị trí con trỏ trong một entry: `offset` đếm ký tự từ đầu từ của entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Nav {
+    entry: usize,
+    offset: usize,
 }
 
 // EN: Combining marks emitted by NFD rendering (Vietnamese marks live in U+0300..U+036F).
@@ -111,7 +105,12 @@ pub struct SessionState {
     /// EN: It no longer composes, but Backspace can still delete it.
     /// VI: Phần này không còn soạn tiếp, nhưng Backspace vẫn xoá được.
     frozen: ArrayString<MAX_OUT>,
-    history: Option<History>,
+    /// EN: Recent committed words, oldest first; capacity is fixed and heap-free.
+    /// VI: Các từ vừa chốt, cũ trước mới sau; sức chứa cố định, không cấp phát heap.
+    history: ArrayVec<Entry, MAX_HISTORY_WORDS>,
+    /// EN: Non-empty while ArrowLeft/ArrowRight is walking the tracked text.
+    /// VI: Không rỗng khi ArrowLeft/ArrowRight đang đi trong vùng văn bản đã biết.
+    nav: Option<Nav>,
 }
 
 impl Default for SessionState {
@@ -128,7 +127,8 @@ impl SessionState {
             word: TypedWord::new(),
             shadow: ArrayString::new(),
             frozen: ArrayString::new(),
-            history: None,
+            history: ArrayVec::new(),
+            nav: None,
         }
     }
 
@@ -174,9 +174,18 @@ impl SessionState {
             return None;
         }
         self.vn = vn;
-        self.clear_live();
-        self.history = None;
+        self.forget_history();
         Some(Effect::ModeChanged { vn })
+    }
+
+    /// EN: Forget all tracked words and the active composition without emitting an Effect.
+    /// EN: The text already on screen is untouched; the next key starts from a clean engine state.
+    /// VI: Quên mọi từ đã theo dõi và phần đang soạn mà không sinh Effect.
+    /// VI: Chữ đã ở trên màn hình không bị đổi; phím kế tiếp bắt đầu từ trạng thái engine sạch.
+    pub fn forget_history(&mut self) {
+        self.clear_live();
+        self.history.clear();
+        self.nav = None;
     }
 
     fn clear_live(&mut self) {
@@ -185,71 +194,175 @@ impl SessionState {
         self.frozen.clear();
     }
 
+    fn entry_text(entry: &Entry) -> ArrayString<MAX_OUT> {
+        join_tail(entry.frozen.as_str(), entry.shadow.as_str())
+    }
+
+    fn entry_len(&self, idx: usize) -> usize {
+        self.history
+            .get(idx)
+            .map_or(0, |entry| Self::entry_text(entry).chars().count())
+    }
+
+    fn push_entry(&mut self, entry: Entry) {
+        debug_assert!(self.nav.is_none(), "push_entry while navigating");
+        if self.history.len() == MAX_HISTORY_WORDS {
+            let _ = self.history.remove(0);
+        }
+        if self.history.try_push(entry).is_err() {
+            debug_assert!(false, "history capacity is {MAX_HISTORY_WORDS}");
+        }
+    }
+
+    fn push_live_entry(&mut self, gap: u8) -> bool {
+        if self.word.is_empty() && self.shadow.is_empty() && self.frozen.is_empty() {
+            return false;
+        }
+        let entry = Entry {
+            word: std::mem::take(&mut self.word),
+            frozen: std::mem::replace(&mut self.frozen, ArrayString::new()),
+            shadow: std::mem::replace(&mut self.shadow, ArrayString::new()),
+            gap,
+        };
+        self.push_entry(entry);
+        true
+    }
+
     /// EN: Commit the visible text when a word terminator arrives.
     /// VI: Chốt chữ đang hiển thị khi gặp phím kết thúc từ.
     ///
     /// EN: `gap_inc` is the number of characters the terminator inserts (space/punctuation: 1).
     /// VI: `gap_inc` là số ký tự mà phím kết thúc chèn vào văn bản (space/dấu câu: 1).
     pub(crate) fn commit(&mut self, gap_inc: u8) {
-        if !self.word.is_empty() || !self.shadow.is_empty() || !self.frozen.is_empty() {
-            let text = join_tail(self.frozen.as_str(), self.shadow.as_str());
-            self.history = Some(History {
-                text,
-                gap: gap_inc,
-                restore: Some(Restore {
-                    word: self.word.clone(),
-                    frozen: self.frozen,
-                    shadow: self.shadow,
-                }),
-            });
-            self.word.clear();
-            self.shadow.clear();
-            self.frozen.clear();
+        if self.push_live_entry(gap_inc) {
             return;
         }
         // EN: No live text left — only widen the pass-through gap of the committed text.
         // VI: Không còn chữ đang sống — chỉ nới khoảng cách ký tự đi qua của chữ đã chốt.
-        if let Some(h) = self.history.as_mut() {
+        if let Some(h) = self.history.last_mut() {
             h.gap = h.gap.saturating_add(gap_inc);
             if h.gap > MAX_GAP {
-                self.history = None;
+                self.history.clear();
+                self.nav = None;
             }
         }
     }
 
-    /// EN: Commit and drop history for keys that move the cursor out of the word region.
-    /// VI: Chốt và bỏ lịch sử với phím làm con trỏ rời khỏi vùng từ (mũi tên, Enter, Tab, phím lạ).
+    /// EN: Drop live composition and all tracked words for keys that leave the known region.
+    /// VI: Bỏ phần soạn và mọi từ đã theo dõi với phím rời khỏi vùng đã biết.
     pub(crate) fn commit_then_drop(&mut self) {
-        self.commit(0);
-        self.history = None;
+        self.forget_history();
     }
 
-    /// EN: Moves the caret left over one trailing gap char; restores the word when gap reaches zero.
-    /// VI: Đưa con trỏ trái qua một ký tự gap; khôi phục từ khi gap về 0.
-    ///
-    /// EN: Returns false when live text exists or no gap remains — the caller then drops history.
-    /// VI: Trả false khi có chữ đang sống hoặc không còn gap — bên gọi khi đó bỏ lịch sử.
-    pub(crate) fn cursor_left_over_gap(&mut self) -> bool {
-        if !self.word.is_empty() || !self.shadow.is_empty() || !self.frozen.is_empty() {
-            return false;
+    /// EN: Move the logical caret one char left across tracked words, gaps and delimiters.
+    /// EN: Returns false when the caret leaves the tracked region; that region is then forgotten.
+    /// VI: Đưa con trỏ logic sang trái một ký tự qua từ, gap và dấu kết thúc đã theo dõi.
+    /// VI: Trả false khi con trỏ rời vùng đã biết; khi đó vùng này bị quên.
+    pub(crate) fn arrow_left(&mut self) -> bool {
+        if self.nav.is_none() {
+            if !self.word.is_empty() || !self.shadow.is_empty() || !self.frozen.is_empty() {
+                let _ = self.push_live_entry(0);
+            }
+            let Some(entry) = self.history.len().checked_sub(1) else {
+                return false;
+            };
+            let offset = self.entry_len(entry) + usize::from(self.history[entry].gap);
+            self.nav = Some(Nav { entry, offset });
         }
-        let Some(history) = self.history.as_mut() else {
+        let Some(nav) = self.nav else {
             return false;
         };
-        if history.gap == 0 {
+        if nav.offset > 0 {
+            self.nav = Some(Nav {
+                entry: nav.entry,
+                offset: nav.offset - 1,
+            });
+            return true;
+        }
+        if nav.entry > 0 {
+            let entry = nav.entry - 1;
+            let total = self.entry_len(entry) + usize::from(self.history[entry].gap);
+            self.nav = Some(Nav {
+                entry,
+                offset: total.saturating_sub(1),
+            });
+            return true;
+        }
+        self.forget_history();
+        false
+    }
+
+    /// EN: Move the logical caret one char right; false means the caret left the tracked region.
+    /// VI: Đưa con trỏ logic sang phải một ký tự; false nghĩa là con trỏ rời vùng đã biết.
+    pub(crate) fn arrow_right(&mut self) -> bool {
+        let Some(nav) = self.nav else {
+            return false;
+        };
+        let Some(entry) = self.history.get(nav.entry) else {
+            self.forget_history();
+            return false;
+        };
+        let total = self.entry_len(nav.entry) + usize::from(entry.gap);
+        if nav.offset < total {
+            self.nav = Some(Nav {
+                entry: nav.entry,
+                offset: nav.offset + 1,
+            });
+            return true;
+        }
+        if nav.entry + 1 < self.history.len() {
+            self.nav = Some(Nav {
+                entry: nav.entry + 1,
+                offset: 1,
+            });
+            return true;
+        }
+        self.forget_history();
+        false
+    }
+
+    /// EN: At the exact end of an entry's word, adopt it as live composition for tone editing.
+    /// EN: Entries to its right are dropped from tracking; their visible text is not changed.
+    /// VI: Khi con trỏ đúng cuối từ của một entry, lấy entry làm phần soạn để đổi dấu.
+    /// VI: Các entry bên phải bị bỏ khỏi theo dõi; chữ hiển thị của chúng không bị đổi.
+    fn adopt_nav_at_word_end(&mut self) -> bool {
+        let Some(nav) = self.nav else {
+            return false;
+        };
+        if nav.offset != self.entry_len(nav.entry) {
             return false;
         }
-        history.gap -= 1;
-        let reopen = history.gap == 0 && history.restore.is_some();
-        if reopen
-            && let Some(history) = self.history.take()
-            && let Some(restore) = history.restore
-        {
-            self.word = restore.word;
-            self.frozen = restore.frozen;
-            self.shadow = restore.shadow;
+        while self.history.len() > nav.entry + 1 {
+            let _ = self.history.pop();
         }
+        let Some(entry) = self.history.pop() else {
+            self.nav = None;
+            return false;
+        };
+        self.word = entry.word;
+        self.frozen = entry.frozen;
+        self.shadow = entry.shadow;
+        self.nav = None;
         true
+    }
+
+    /// EN: One word char: edit at a word end, otherwise leave the tracked region and start fresh.
+    /// VI: Một phím chữ: sửa khi ở cuối từ, ngược lại rời vùng đã biết và bắt đầu từ mới.
+    pub(crate) fn on_word_char(&mut self, ch: char, cfg: RenderCfg) -> Effect {
+        if self.nav.is_some() && !self.adopt_nav_at_word_end() {
+            self.forget_history();
+        }
+        self.push_char(ch, cfg)
+    }
+
+    /// EN: A terminator commits at the normal end; while navigating it leaves the tracked region.
+    /// VI: Dấu kết thúc chốt ở cuối bình thường; khi đang điều hướng thì rời vùng đã theo dõi.
+    pub(crate) fn on_terminator(&mut self) {
+        if self.nav.is_some() {
+            self.forget_history();
+        } else {
+            self.commit(1);
+        }
     }
 
     /// EN: Push one raw key into the composing buffer and return the display effect.
@@ -270,6 +383,35 @@ impl SessionState {
     /// EN: D17/D18/D19: reopen a recoverable raw log, otherwise freeze; the last delimiter reopens history.
     /// VI: D17/D18/D19: mở lại log phím khôi phục được, ngược lại đóng băng; dấu kết thúc cuối mở lịch sử.
     pub(crate) fn backspace(&mut self, cfg: RenderCfg) -> Effect {
+        // EN: Navigation mode: delete gap chars natively, or adopt an entry at its word end.
+        // EN: Inside a word we leave the tracked region and let the application delete natively.
+        // VI: Chế độ điều hướng: xoá ký tự gap tự nhiên, hoặc lấy entry khi ở đúng cuối từ.
+        // VI: Đang ở giữa từ thì rời vùng theo dõi và để ứng dụng xoá tự nhiên.
+        if let Some(nav) = self.nav {
+            let len = self.entry_len(nav.entry);
+            if nav.offset > len {
+                if let Some(entry) = self.history.get_mut(nav.entry) {
+                    entry.gap = entry.gap.saturating_sub(1);
+                    self.nav = Some(Nav {
+                        entry: nav.entry,
+                        offset: nav.offset - 1,
+                    });
+                } else {
+                    self.forget_history();
+                }
+                return Effect::Pass;
+            }
+            if nav.offset == len {
+                if !self.adopt_nav_at_word_end() {
+                    self.forget_history();
+                    return Effect::Pass;
+                }
+            } else {
+                self.forget_history();
+                return Effect::Pass;
+            }
+        }
+
         // EN: Active composing suffix — delete from its rendering, reopening a raw log if possible.
         // VI: Hậu tố đang soạn — xoá trên phần đã render, mở lại log phím nếu có thể.
         if !self.word.is_empty() || !self.shadow.is_empty() {
@@ -296,43 +438,37 @@ impl SessionState {
 
         // EN: No live text left — remove gap characters, then delete committed text.
         // VI: Hết chữ đang sống — xoá ký tự chen giữa, rồi xoá chữ đã chốt.
-        let (in_gap, reopen) = match self.history.as_mut() {
-            Some(h) if h.gap > 0 => {
-                h.gap -= 1;
-                (true, h.gap == 0)
-            }
-            _ => (false, false),
+        let Some(last_idx) = self.history.len().checked_sub(1) else {
+            return Effect::Pass;
         };
-        if in_gap {
+        if self.history[last_idx].gap > 0 {
+            self.history[last_idx].gap -= 1;
             // EN: The last delimiter just disappeared: restore composition state for the next key.
             // VI: Dấu kết thúc cuối vừa bị xoá: khôi phục trạng thái soạn cho phím kế tiếp.
-            if reopen
-                && let Some(h) = self.history.take()
-                && let Some(restore) = h.restore
+            if self.history[last_idx].gap == 0
+                && let Some(entry) = self.history.pop()
             {
-                self.word = restore.word;
-                self.frozen = restore.frozen;
-                self.shadow = restore.shadow;
+                self.word = entry.word;
+                self.frozen = entry.frozen;
+                self.shadow = entry.shadow;
             }
             return Effect::Pass;
         }
 
-        if let Some(h) = self.history.as_mut() {
-            let old = h.text;
-            let target = without_last_grapheme(&old);
-            let fx = diff(old.as_str(), target.as_str()).unwrap_or(Effect::Eat);
-            if target.is_empty() {
-                self.history = None;
-            } else {
-                h.text = target;
-                // EN: A partly deleted committed text can no longer be restored as a full word.
-                // VI: Chữ đã chốt bị xoá dở không còn khôi phục được thành từ đầy đủ.
-                h.restore = None;
-            }
-            return fx;
+        let old = Self::entry_text(&self.history[last_idx]);
+        let target = without_last_grapheme(&old);
+        let fx = diff(old.as_str(), target.as_str()).unwrap_or(Effect::Eat);
+        if target.is_empty() {
+            let _ = self.history.pop();
+        } else {
+            // EN: A partly deleted committed text can no longer be restored as a full word.
+            // VI: Chữ đã chốt bị xoá dở không còn khôi phục được thành từ đầy đủ.
+            let entry = &mut self.history[last_idx];
+            entry.word.clear();
+            entry.shadow.clear();
+            entry.frozen = target;
         }
-
-        Effect::Pass
+        fx
     }
 
     /// EN: Restore a raw-key log whose rendering equals `target`: a proper prefix (D18),
@@ -413,8 +549,8 @@ mod tests {
         st.commit(1);
         assert_eq!(st.live_len(), 0);
         assert_eq!(st.live_text(), "");
-        let h = st.history.as_ref().expect("con lich su");
-        assert_eq!(h.text.as_str(), "á");
+        let h = st.history.last().expect("con lich su");
+        assert_eq!(SessionState::entry_text(h).as_str(), "á");
         assert_eq!(h.gap, 1);
     }
 
@@ -425,7 +561,7 @@ mod tests {
         for _ in 0..MAX_GAP {
             st.commit(1);
         }
-        assert!(st.history.is_none(), "qua {MAX_GAP} ky tu thi bo lich su");
+        assert!(st.history.is_empty(), "qua {MAX_GAP} ky tu thi bo lich su");
     }
 
     #[test]
@@ -434,7 +570,8 @@ mod tests {
         assert!(st.set_vn(false).is_some());
         assert_eq!(st.live_len(), 0);
         assert_eq!(st.backspace(cfg()), Effect::Pass);
-        assert!(st.history.is_none());
+        assert!(st.history.is_empty());
+        assert!(st.nav.is_none());
     }
 
     #[test]
@@ -479,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn d21_arrow_left_over_gap_reopens_committed_word() {
+    fn d21_arrow_left_over_gap_stops_at_word_end() {
         let mut st = typed("hinhf");
         assert_eq!(st.live_text(), "hình");
         st.push_char('f', cfg());
@@ -488,10 +625,9 @@ mod tests {
         assert_eq!(st.live_len(), 0);
         assert_eq!(st.live_text(), "");
 
-        assert!(st.cursor_left_over_gap());
-        assert_eq!(st.live_len(), 6);
-        assert_eq!(st.live_text(), "hinhf");
-        assert!(st.history.is_none());
+        assert!(st.arrow_left());
+        assert_eq!(st.live_len(), 0);
+        assert_eq!(st.live_text(), "");
 
         let fx = st.backspace(cfg());
         assert!(matches!(
@@ -504,17 +640,82 @@ mod tests {
     }
 
     #[test]
-    fn d21_arrow_left_walks_the_whole_gap_then_stops_at_live_word() {
+    fn d21_arrow_left_walks_the_whole_gap_to_word_end() {
         let mut st = typed("as");
         st.commit(1);
         st.commit(1);
-        assert!(st.cursor_left_over_gap());
+        assert!(st.arrow_left());
         assert_eq!(st.live_len(), 0);
         assert_eq!(st.live_text(), "");
-        assert!(st.cursor_left_over_gap());
-        assert_eq!(st.live_len(), 2);
-        assert_eq!(st.live_text(), "á");
-        assert!(!st.cursor_left_over_gap());
+        assert!(st.arrow_left());
+        assert_eq!(st.live_len(), 0);
+        assert_eq!(st.live_text(), "");
+        let _ = st.on_word_char('j', cfg());
+        assert_eq!(st.live_text(), "ạ");
+    }
+
+    #[test]
+    fn d21_forget_history_clears_without_effect() {
+        let mut st = typed("hinhf");
+        st.commit(1);
+        assert!(st.arrow_left());
+        st.forget_history();
+        assert!(st.history.is_empty());
+        assert!(st.nav.is_none());
+        assert_eq!(st.live_len(), 0);
+        assert_eq!(st.live_text(), "");
+        let fx = st.on_word_char('s', cfg());
+        assert!(matches!(
+            fx,
+            Effect::Replace { backspaces: 0, ref text } if text.as_str() == "s"
+        ));
+        assert_eq!(st.live_text(), "s");
+    }
+
+    #[test]
+    fn d21_history_keeps_only_the_last_words() {
+        let mut st = SessionState::new();
+        for ch in ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'] {
+            let _ = st.on_word_char(ch, cfg());
+            st.commit(1);
+        }
+        assert_eq!(st.history.len(), MAX_HISTORY_WORDS);
+        assert_eq!(
+            SessionState::entry_text(&st.history[0]).as_str(),
+            "b",
+            "tu cu nhat (a) phai bi loai"
+        );
+        assert_eq!(
+            SessionState::entry_text(st.history.last().expect("con entry")).as_str(),
+            "i"
+        );
+    }
+
+    #[test]
+    fn d21_forget_history_clears_uncommitted_live_word() {
+        let mut st = typed("hinhf");
+        assert_eq!(st.live_text(), "hình");
+        st.forget_history();
+        assert_eq!(st.live_len(), 0);
+        assert_eq!(st.live_text(), "");
+        assert!(st.history.is_empty());
+        let _ = st.on_word_char('s', cfg());
+        assert_eq!(st.live_text(), "s");
+    }
+
+    #[test]
+    fn d21_set_vn_clears_navigation_and_history() {
+        let mut st = typed("as");
+        st.commit(1);
+        assert!(st.arrow_left());
+        assert!(st.nav.is_some());
+        assert!(st.set_vn(false).is_some());
+        assert!(st.history.is_empty());
+        assert!(st.nav.is_none());
+        assert_eq!(st.live_len(), 0);
+        assert!(st.set_vn(true).is_some());
+        let _ = st.on_word_char('s', cfg());
+        assert_eq!(st.live_text(), "s");
     }
 
     #[test]

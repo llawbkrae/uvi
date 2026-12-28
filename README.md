@@ -21,7 +21,7 @@
 
 ZIP gồm `uvi.exe`, file README này, `LICENSE`, `THIRD_PARTY_NOTICES.md` và giấy phép của CPUI (`third_party/cpui/LICENSE`, `third_party/cpui/NOTICE`). Không có bước cài đặt, không có lối tắt trong Start Menu và không tự ghi vào Program Files. Ứng dụng chỉ thêm mục tự khởi động vào registry hoặc Task Scheduler khi bạn bật **Khởi động cùng Windows** trong Settings (xem mục Bảo mật).
 
-**SmartScreen và trình diệt virus:** SmartScreen là cơ chế của Windows cảnh báo người dùng về chương trình tải từ internet chưa có chữ ký số và chưa có uy tín. Vì `uvi.exe` chưa ký số, lần chạy đầu từ ZIP tải về có thể bị SmartScreen chặn (“Windows protected your PC”), và trình diệt virus cũng có thể cảnh báo — bộ gõ dùng hook bàn phím toàn cục nên dễ bị nghi ngờ. Chỉ tiếp tục khi tệp đúng từ Release của repo và SHA-256 khớp; nếu không xác minh được nguồn gốc, hãy xoá tệp.
+**SmartScreen và trình diệt virus:** SmartScreen là cơ chế của Windows cảnh báo người dùng về chương trình tải từ internet chưa có chữ ký số và chưa có uy tín. Vì `uvi.exe` chưa ký số, lần chạy đầu từ ZIP tải về có thể bị SmartScreen chặn (“Windows protected your PC”), và trình diệt virus cũng có thể cảnh báo — bộ gõ dùng hook bàn phím/chuột toàn cục nên dễ bị nghi ngờ. Chỉ tiếp tục khi tệp đúng từ Release của repo và SHA-256 khớp; nếu không xác minh được nguồn gốc, hãy xoá tệp.
 
 ### Tuỳ chọn: đặt trong Program Files
 
@@ -64,7 +64,7 @@ Cấu hình mặc định khi cài mới:
 
 ### Cách `uvi` hoạt động
 
-`uvi` dùng hook bàn phím toàn cục `WH_KEYBOARD_LL` — cơ chế của Windows cho phép ứng dụng xem phím trước khi ứng dụng đích nhận — rồi gửi ký tự thay thế bằng `SendInput`. Ứng dụng không tiêm DLL vào tiến trình khác, không cài TSF/IME, không mở cổng lắng nghe và không có telemetry (thu thập dữ liệu sử dụng từ máy người dùng). `uvi` không tự động kiểm tra hay tự cài cập nhật; chỉ khi bạn bấm **Kiểm tra cập nhật** / **Cập nhật** trong Settings, ứng dụng mới mở kết nối HTTPS tới repo GitHub Releases cố định (`api.github.com`, `github.com`) cùng host CDN mà GitHub chuyển hướng tới, để lấy metadata/tải gói và xác minh chữ ký manifest Ed25519 + SHA-256; ứng dụng không gửi token hay dữ liệu người dùng. Bình thường chỉ có một tiến trình `uvi.exe`, không có dịch vụ nền hay tiến trình phụ; riêng lúc khởi động lại để cập nhật (hoặc đổi quyền), bản cũ và bản mới bàn giao trong vài giây và dùng chung mutex một-instance.
+`uvi` dùng hook bàn phím toàn cục `WH_KEYBOARD_LL` — cơ chế của Windows cho phép ứng dụng xem phím trước khi ứng dụng đích nhận — rồi gửi ký tự thay thế bằng `SendInput`. `uvi` cũng cài hook chuột toàn cục `WH_MOUSE_LL` nhưng chỉ tăng một bộ đếm trong RAM khi có nút chuột được nhấn, để vô hiệu hoá lịch sử từ đã chốt; không lưu toạ độ, không ghi log và không chặn sự kiện chuột. Lịch sử tối đa 8 từ gần nhất chỉ nằm trong RAM để `ArrowLeft/ArrowRight` mở lại từ khi con trỏ ở cuối từ; không ghi ra đĩa và bị xoá khi đổi focus/cửa sổ hoặc khi gặp phím rời vùng từ. Ứng dụng không tiêm DLL vào tiến trình khác, không cài TSF/IME, không mở cổng lắng nghe và không có telemetry (thu thập dữ liệu sử dụng từ máy người dùng). `uvi` không tự động kiểm tra hay tự cài cập nhật; chỉ khi bạn bấm **Kiểm tra cập nhật** / **Cập nhật** trong Settings, ứng dụng mới mở kết nối HTTPS tới repo GitHub Releases cố định (`api.github.com`, `github.com`) cùng host CDN mà GitHub chuyển hướng tới, để lấy metadata/tải gói và xác minh chữ ký manifest Ed25519 + SHA-256; ứng dụng không gửi token hay dữ liệu người dùng. Bình thường chỉ có một tiến trình `uvi.exe`, không có dịch vụ nền hay tiến trình phụ; riêng lúc khởi động lại để cập nhật (hoặc đổi quyền), bản cũ và bản mới bàn giao trong vài giây và dùng chung mutex một-instance.
 
 ### Ghi log phím
 
@@ -89,6 +89,7 @@ Mặc định **tắt**. Khi bật mà không kèm Quản trị viên, `uvi` th�
 - Không gõ được ở màn hình bảo mật của UAC, màn hình Ctrl+Alt+Del, màn hình khoá, tiến trình SYSTEM hoặc tiến trình ở phiên (session) khác.
 - Một số game chặn input giả lập nên không nhận được chữ thay thế.
 - Cửa sổ đang chạy quyền cao cần `uvi` cũng chạy elevated mới gõ được (giới hạn UIPI nêu trên).
+- `ArrowLeft/ArrowRight` chỉ mở lại được từ khi con trỏ dừng đúng **cuối từ** (trước dấu cách/dấu câu); đặt con trỏ giữa từ rồi gõ phím dấu không sửa dấu từ cũ. Sửa dấu bằng chuột (click vào từ) chưa được hỗ trợ.
 
 ## Gỡ cài đặt và dọn sạch
 

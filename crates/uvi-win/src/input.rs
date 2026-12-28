@@ -115,25 +115,31 @@ pub fn describe_hook_flags(flags: u32) -> String {
     }
 }
 
+/// EN: Classify navigation keys; Shift+Left/Right selects text, so the session must treat it as Other.
+/// VI: Phân loại phím điều hướng; Shift+Trái/Phải chọn vùng, nên phiên gõ phải coi là Other.
+fn special_key(vk: u32, shift: bool) -> Option<Key> {
+    Some(match vk {
+        0x08 => Key::Backspace,
+        0x09 => Key::Tab,
+        0x0D => Key::Enter,
+        0x24 => Key::Home,
+        0x23 => Key::End,
+        0x25 | 0x27 if shift => Key::Other,
+        0x25 => Key::ArrowLeft,
+        0x26 => Key::ArrowUp,
+        0x27 => Key::ArrowRight,
+        0x28 => Key::ArrowDown,
+        _ => return None,
+    })
+}
+
 /// Trả `(Key, hkl dùng để dịch, kết quả ToUnicodeEx)`.
 fn classify(vk: u32, scan: u32) -> (Key, isize, i32) {
     // Ctrl / Alt / Win: không phải văn bản. AltGr (ctrl+alt) cũng để app xử lý.
     if held(0x11) || held(0x12) || held(0x5B) || held(0x5C) {
         return (Key::Other, 0, 0);
     }
-    let special = match vk {
-        0x08 => Some(Key::Backspace),
-        0x09 => Some(Key::Tab),
-        0x0D => Some(Key::Enter),
-        0x24 => Some(Key::Home),
-        0x23 => Some(Key::End),
-        0x25 => Some(Key::ArrowLeft),
-        0x26 => Some(Key::ArrowUp),
-        0x27 => Some(Key::ArrowRight),
-        0x28 => Some(Key::ArrowDown),
-        _ => None,
-    };
-    if let Some(k) = special {
+    if let Some(k) = special_key(vk, held(0x10)) {
         return (k, 0, 0);
     }
 
@@ -255,5 +261,15 @@ mod tests {
             ),
             "extended+lower_il_injected+alt_down"
         );
+    }
+
+    #[test]
+    fn shift_arrows_are_other_for_session_history() {
+        // EN: Shift+arrows select text and must not drive ArrowLeft/Right word navigation.
+        // VI: Shift+mũi tên chọn vùng và không được điều hướng từ bằng ArrowLeft/Right.
+        assert_eq!(special_key(0x25, true), Some(Key::Other));
+        assert_eq!(special_key(0x27, true), Some(Key::Other));
+        assert_eq!(special_key(0x25, false), Some(Key::ArrowLeft));
+        assert_eq!(special_key(0x27, false), Some(Key::ArrowRight));
     }
 }

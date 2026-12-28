@@ -1,4 +1,5 @@
-//! `WH_KEYBOARD_LL` — cài/gỡ, `catch_unwind`, bỏ qua sự kiện tự inject, đo thời gian.
+//! `WH_KEYBOARD_LL` + `WH_MOUSE_LL` — cài/gỡ, `catch_unwind`, bỏ qua sự kiện tự inject, đo thời gian.
+//! Hook chuột chỉ tăng bộ đếm khi nhấn nút để vô hiệu hoá lịch sử từ đã chốt.
 //!
 //! **Luật của file này: callback không được I/O.** Ghi console/file trong hook có thể chặn
 //! quá `LowLevelHooksTimeout` (300 ms) — Windows khi đó **bỏ im lặng** hook, và triệu chứng
@@ -29,6 +30,11 @@ pub const WM_OUTPUT: u32 = wm::WM_APP + 2;
 const WM_CHORD_RESET: u32 = wm::WM_APP + 3;
 
 static SELF_TID: AtomicU32 = AtomicU32::new(0);
+static MOUSE_HOOK: AtomicUsize = AtomicUsize::new(0);
+/// EN: Monotonic counter bumped when the caret may have moved outside uvi's tracked region.
+/// VI: Bộ đếm đơn điệu tăng khi con trỏ có thể đã rời vùng văn bản uvi đang theo dõi.
+static HISTORY_EPOCH: AtomicU64 = AtomicU64::new(0);
+static LAST_FOREGROUND: AtomicUsize = AtomicUsize::new(0);
 
 /// EN: Decision from the policy callback for one hook event.
 /// VI: Quyết định của policy cho một sự kiện hook.
@@ -263,6 +269,44 @@ pub fn note_outbox_full_fallback() {
     OUTBOX_FALLBACKS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// EN: Read the history invalidation epoch; the app compares it before applying a key.
+/// VI: Đọc epoch vô hiệu hoá lịch sử; app so sánh trước khi áp dụng một phím.
+pub fn history_epoch() -> u64 {
+    HISTORY_EPOCH.load(Ordering::Relaxed)
+}
+
+/// EN: Bump the history epoch when focus changes; called only on the hook thread (R12).
+/// VI: Tăng epoch lịch sử khi focus đổi; chỉ gọi trên thread hook (R12).
+fn note_foreground_change() {
+    // SAFETY: read-only handle query; no pointer parameters.
+    let foreground = unsafe { wm::GetForegroundWindow() };
+    let raw = foreground.0 as usize;
+    let previous = LAST_FOREGROUND.swap(raw, Ordering::Relaxed);
+    if previous != 0 && previous != raw {
+        HISTORY_EPOCH.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// EN: Low-level mouse hook: only bump the history epoch on button-down, never log or block.
+/// VI: Hook chuột mức thấp: chỉ tăng epoch lịch sử khi nhấn nút, không log hay chặn sự kiện.
+unsafe extern "system" fn mouse_proc(code: i32, wp: fnd::WPARAM, lp: fnd::LPARAM) -> fnd::LRESULT {
+    // EN: The callback must never unwind through FFI (R12).
+    // VI: Callback không được unwind xuyên FFI (R12).
+    let _ = std::panic::catch_unwind(|| {
+        if code >= 0 {
+            let message = u32::try_from(wp.0).unwrap_or(0);
+            if matches!(
+                message,
+                wm::WM_LBUTTONDOWN | wm::WM_RBUTTONDOWN | wm::WM_MBUTTONDOWN | wm::WM_XBUTTONDOWN
+            ) {
+                HISTORY_EPOCH.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+    // SAFETY: forward the untouched event to the next hook in the chain.
+    unsafe { wm::CallNextHookEx(None, code, wp, lp) }
+}
+
 /// EN: Read the outbox-full fallback counter for the heartbeat and diagnostics.
 /// VI: Đọc bộ đếm fallback outbox đầy cho nhịp tim và chẩn đoán.
 pub fn outbox_full_fallbacks() -> usize {
@@ -358,18 +402,42 @@ pub fn install(cb: Callback) -> Result<(), WinError> {
     // SAFETY: `kb_proc` là `extern "system"` đúng chữ ký `HOOKPROC`; `hinst` hợp lệ.
     let hook = unsafe { wm::SetWindowsHookExW(wm::WH_KEYBOARD_LL, Some(kb_proc), hinst, 0) }
         .map_err(|_| WinError::NoHook)?;
+    // EN: A failed mouse hook must not leave a half-installed keyboard hook and unsafe history.
+    // VI: Hook chuột lỗi không được để lại hook bàn phím cài dở và lịch sử thiếu an toàn.
+    let Ok(mouse) = (unsafe { wm::SetWindowsHookExW(wm::WH_MOUSE_LL, Some(mouse_proc), hinst, 0) })
+    else {
+        // SAFETY: `hook` was just installed above and is not shared yet.
+        unsafe {
+            let _ = wm::UnhookWindowsHookEx(hook);
+        }
+        return Err(WinError::NoHook);
+    };
     HOOK.store(hook.0 as usize, Ordering::Relaxed);
+    MOUSE_HOOK.store(mouse.0 as usize, Ordering::Relaxed);
     Ok(())
 }
 
 /// Gỡ hook. Gọi được nhiều lần.
 pub fn uninstall() -> Result<(), WinError> {
-    let raw = HOOK.swap(0, Ordering::Relaxed);
-    if raw == 0 {
-        return Ok(());
+    let raw_mouse = MOUSE_HOOK.swap(0, Ordering::Relaxed);
+    let raw_keyboard = HOOK.swap(0, Ordering::Relaxed);
+    let mut result = Ok(());
+    if raw_mouse != 0 {
+        // SAFETY: `raw_mouse` is the HHOOK installed by this process, removed once here.
+        if let Err(error) = unsafe { wm::UnhookWindowsHookEx(wm::HHOOK(raw_mouse as *mut c_void)) }
+        {
+            result = Err(WinError::from(error));
+        }
     }
-    // SAFETY: `raw` là HHOOK do chính `install` tạo ra, chưa gỡ lần nào khác.
-    unsafe { wm::UnhookWindowsHookEx(wm::HHOOK(raw as *mut c_void)) }.map_err(WinError::from)
+    if raw_keyboard != 0 {
+        // SAFETY: `raw_keyboard` is the HHOOK installed by this process, removed once here.
+        if let Err(error) =
+            unsafe { wm::UnhookWindowsHookEx(wm::HHOOK(raw_keyboard as *mut c_void)) }
+        {
+            result = Err(WinError::from(error));
+        }
+    }
+    result
 }
 
 /// EN: Hook thread loop: install the hook, then pump messages. Never injects probe keys.
@@ -561,6 +629,7 @@ unsafe extern "system" fn kb_proc(code: i32, wp: fnd::WPARAM, lp: fnd::LPARAM) -
     // VI: KHÔNG in gì ở đây: ghi console/file có thể chặn quá 300 ms -> Windows bỏ hook (R12).
     let started = Instant::now();
     let swallow = if let Ok(swallowed) = std::panic::catch_unwind(|| {
+        note_foreground_change();
         let Some(translated) = crate::input::translate(vk, scan, flags, extra) else {
             // EN: uvi's own injected event: never publish its generated key as LAST_KEY and never
             // EN: run the focus check for it. Debug-off events clear the snapshot (A1/H6).

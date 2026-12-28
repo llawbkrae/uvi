@@ -16,4 +16,4 @@ pub mod state;
 pub use effect::Effect;
 pub use event::{Context, Key, KeyEvent};
 pub use key::on_key;
-pub use state::{MAX_GAP, SessionState};
+pub use state::{MAX_GAP, MAX_HISTORY_WORDS, SessionState};

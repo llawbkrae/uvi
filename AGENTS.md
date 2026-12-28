@@ -21,7 +21,7 @@ Build Tools và Windows SDK. `Cargo.toml` khai báo mức tối thiểu, `rust-t
 | `uvi-session` | Trạng thái V/E, `on_key`, `Effect`, biên từ, commit, backspace — thuần |
 | `uvi-config` | Đọc, ghi `config.toml`, giá trị mặc định và kiểm tra cấu hình |
 | `uvi-update` | Chính sách cập nhật thuần: manifest ký Ed25519, semver, SHA-256, allowlist ZIP — thuần |
-| `uvi-win` | Lớp Win32 duy nhất: hook bàn phím, xuất ký tự, khay, phím tắt, tự khởi động, nâng quyền, log, HTTPS WinHTTP, khởi chạy lại sau cập nhật |
+| `uvi-win` | Lớp Win32 duy nhất: hook bàn phím, hook chuột chỉ bump epoch vô hiệu hoá lịch sử, xuất ký tự, khay, phím tắt, tự khởi động, nâng quyền, log, HTTPS WinHTTP, khởi chạy lại sau cập nhật |
 | `uvi-settings` | Cửa sổ Settings bằng CPUI, chạy trong cùng `uvi.exe` |
 | `uvi-app` | Binary `uvi.exe`: ghép engine, phiên gõ, cấu hình, hook, UI và dịch vụ cập nhật thủ công |
 | `uvi-selftest` | Harness kiểm thử transport thật; không phải binary sản phẩm |
@@ -67,6 +67,8 @@ vòng phụ thuộc, không đưa Win32 vào crate thuần, không dồn logic e
 - Callback hook phải sống sót và nhanh (mục tiêu ≤1 ms một phím): không cấp phát nặng, I/O, chờ khóa
   hay `SendInput`. Bọc entry bằng `catch_unwind`; panic không được vượt qua FFI. Chỉ bỏ qua sự kiện
   injected của chính mình, không bỏ qua mọi sự kiện injected.
+- `WH_MOUSE_LL` chỉ được tăng một bộ đếm khi nhấn nút chuột để vô hiệu hoá lịch sử từ trong RAM; không
+  lưu toạ độ, không ghi log, không chặn sự kiện chuột, không thêm thread.
 - Log mặc định tắt. Khi bật, ghi vào `%LOCALAPPDATA%\uvi\logs\`; không log nội dung ô mật khẩu.
   Không tắt các biện pháp bảo vệ hiện có chỉ để tiện chẩn đoán.
 - Ứng dụng không có telemetry và không tự động kiểm tra/cài cập nhật. Ngoại lệ duy nhất là cập nhật thủ công:
