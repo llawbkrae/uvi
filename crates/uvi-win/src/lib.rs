@@ -7,8 +7,8 @@
 //! - [`raw_input`] — VI: gỡ đăng ký raw bàn phím/chuột của winit để hook thấy phím ở cửa sổ mình.
 //! - [`hook`] — cài/gỡ `WH_KEYBOARD_LL`, `catch_unwind`, đo thời gian
 //! - [`hotkey`] — `RegisterHotKey` (G1)
-//! - [`tray_icon`] — I8 Sage Field V/E tray icons with dark ink and an orange accent
-//! - [`tray_icon`] — I8 icon khay Sage Field V/E với mực đậm và nét cam
+//! - [`tray_icon`] — I8 orange-only V/E tray icons on a transparent background
+//! - [`tray_icon`] — I8 icon khay V/E chỉ chữ cam trên nền trong suốt
 //! - [`log`] — ghi ra `%LOCALAPPDATA%\uvi\logs` (H4/L1), không bao giờ trên đường hook
 //! - [`crash`] — J13 crash log (panic hook + unhandled exception filter)
 //! - [`crash`] — J13 crash log (panic hook + bộ lọc unhandled exception)

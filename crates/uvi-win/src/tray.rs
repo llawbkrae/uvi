@@ -223,8 +223,8 @@ fn set_tip(hwnd: HWND, vn: bool) {
     }
 }
 
-/// EN: I8/D27 — rebuilds the Sage Field icon for the current V/E mode and replaces it on the tray.
-/// VI: I8/D27 — dựng lại icon Sage Field theo chế độ V/E hiện tại rồi thay trên khay.
+/// EN: I8/D27 — rebuilds the orange V/E icon for the current mode and replaces it on the tray.
+/// VI: I8/D27 — dựng lại icon V/E màu cam theo chế độ hiện tại rồi thay trên khay.
 fn refresh_icon(hwnd: HWND, vn: bool) {
     let Some(icon) = crate::tray_icon::load(vn) else {
         crate::log_line!("icon: cannot create icon (vn={vn})");

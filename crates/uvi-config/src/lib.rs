@@ -18,7 +18,7 @@ pub const VERSION: u32 = 1;
 /// EN: Shared file header for atomic config writes.
 /// VI: Phần đầu file dùng chung cho các lần ghi config atomic.
 const TOML_HEADER: &str = "# uvi — config. File nay nam canh uvi.exe. Sua tay duoc; uvi tu doc lai.\n\
-                           # code_table: unicode | unicode_compound · icon_style: auto (icon Sage Field V/E)\n\
+                           # code_table: unicode | unicode_compound · icon_style: auto (icon V/E chu cam)\n\
                            # theme: system | light | dark · default_mode: v | e · vk: 0 = chi to hop modifier\n";
 
 /// EN: Builds an `InvalidData` error for unreadable or invalid config text.
@@ -168,12 +168,12 @@ pub enum Language {
     En,
 }
 
-/// I8/D27 — kiểu icon khay. Chỉ còn icon Sage Field theo V/E; `"color"` cũ được đọc như `auto`.
+/// I8/D27 — kiểu icon khay. Chỉ còn icon chữ cam theo V/E; `"color"` cũ được đọc như `auto`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IconStyle {
-    /// EN: Sage Field V/E icon with a sage tile, dark ink and an orange accent stroke.
-    /// VI: Icon V/E Sage Field với tile Sage, mực đậm và nét cam.
+    /// EN: Orange V/E letter icon on a transparent background (no dark ink or tile).
+    /// VI: Icon chữ V/E màu cam trên nền trong suốt (không mực đậm hay tile).
     #[default]
     #[serde(alias = "color")]
     Auto,

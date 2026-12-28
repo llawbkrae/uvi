@@ -1,10 +1,7 @@
-//! EN: I8 — Sage Field tray icons for V/E, embedded as PNG-based .ico files (D27).
-//! VI: I8 — icon khay Sage Field cho V/E, nhúng dưới dạng file .ico nén PNG (D27).
-//!
-//! EN: Both modes reuse the app icon's Sage Field colour, dark ink and orange accent; only the
-//! EN: V/E stroke pattern changes, so the icon stays legible on light and dark taskbars.
-//! VI: Hai chế độ dùng chung màu nền Sage phẳng, mực đậm và nét cam của icon ứng dụng; chỉ hình
-//! VI: chữ V/E đổi theo chế độ, nên icon rõ trên cả taskbar sáng lẫn tối.
+//! EN: I8 — tray icons for V/E: only an orange Flare `#ff7247` letter on a transparent
+//! EN: background, embedded as PNG-based .ico files (D27). No dark ink or tile.
+//! VI: I8 — icon khay cho V/E: chỉ chữ màu cam Flare `#ff7247` trên nền trong suốt, nhúng
+//! VI: dưới dạng file .ico nén PNG (D27). Không mực đậm hay tile.
 
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, HICON, LR_DEFAULTCOLOR, SM_CXSMICON,
@@ -144,32 +141,85 @@ mod tests {
         )
     }
 
-    /// EN: Every frame has a sage tile, dark ink and orange accent; the visible glyph extent is
-    /// EN: centered horizontally and vertically (within half a pixel of the pixel-center grid).
-    /// VI: Mỗi khung có tile Sage, mực đậm và nét cam; hộp mực của chữ căn giữa ngang/dọc (sai
-    /// VI: số tối đa nửa pixel trên lưới tâm pixel).
+    /// EN: Every frame shows only the orange Flare glyph on a transparent background: corners
+    /// EN: are fully transparent, the outer border is invisible (alpha < 16), and every visible
+    /// EN: pixel is orange (no dark ink, no sage tile).
+    /// VI: Mỗi khung chỉ hiện chữ cam Flare trên nền trong suốt: bốn góc trong suốt hoàn toàn,
+    /// VI: viền ngoài vô hình (alpha < 16), mọi pixel nhìn thấy đều màu cam (không mực đậm,
+    /// VI: không tile Sage).
     #[test]
-    fn i8_colored_icons_keep_glyph_centered_on_sage_tile() {
+    fn i8_orange_glyph_only_on_transparent_background() {
         for (letter, bytes) in [("V", V), ("E", E)] {
             for size in (16u16..=64).step_by(4) {
                 let (_, _, image) = pick_entry(bytes, u32::from(size)).expect("entry");
                 let (width, height, pixels) = decode_png(image);
                 assert_eq!((width, height), (size, size));
-                let (mut orange, mut dark, mut sage) = (0usize, 0usize, 0usize);
-                let (mut min_x, mut max_x) = (u16::MAX, 0u16);
-                let (mut min_y, mut max_y) = (u16::MAX, 0u16);
+                let (mut orange, mut transparent) = (0usize, 0usize);
                 for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
-                    let (red, green, blue, alpha) = (pixel[0], pixel[1], pixel[2], pixel[3]);
+                    let index = u16::try_from(index).expect("chi so pixel vua u16");
+                    let (pos_x, pos_y) = (index % width, index / width);
+                    let alpha = pixel[3];
+                    if alpha == 0 {
+                        transparent += 1;
+                        continue;
+                    }
+                    let on_border =
+                        pos_x == 0 || pos_y == 0 || pos_x == width - 1 || pos_y == height - 1;
+                    let corner =
+                        (pos_x == 0 || pos_x == width - 1) && (pos_y == 0 || pos_y == height - 1);
+                    if corner {
+                        assert_eq!(alpha, 0, "{letter} {size}px: goc phai trong suot");
+                    }
+                    if on_border {
+                        assert!(
+                            alpha < 16,
+                            "{letter} {size}px: vien ngoai phai vo hinh, gap {alpha} tai ({pos_x},{pos_y})"
+                        );
+                        continue;
+                    }
                     if alpha < 128 {
                         continue;
                     }
-                    let is_orange = red.saturating_sub(green) > 55 && red > 150;
-                    let is_dark = red < 110 && green < 115 && blue < 110;
-                    let is_sage = green > red.saturating_add(5) && green > 150;
-                    orange += usize::from(is_orange);
-                    dark += usize::from(is_dark);
-                    sage += usize::from(is_sage);
-                    if is_orange || is_dark {
+                    let (red, green, blue) = (pixel[0], pixel[1], pixel[2]);
+                    let is_orange = red >= 240
+                        && red.saturating_sub(green) > 55
+                        && green > blue
+                        && (100..=140).contains(&green)
+                        && (60..=95).contains(&blue);
+                    assert!(
+                        is_orange,
+                        "{letter} {size}px: pixel nhin thay phai la cam Flare, gap {pixel:?} tai ({pos_x},{pos_y})"
+                    );
+                    orange += 1;
+                }
+                assert!(orange > 0, "{letter} {size}px thieu chu cam");
+                assert!(transparent > 0, "{letter} {size}px thieu nen trong suot");
+            }
+        }
+    }
+
+    /// EN: The visible orange glyph box is centered horizontally and vertically (within half a
+    /// EN: pixel of the pixel-center grid).
+    /// VI: Hộp chữ cam nhìn thấy được căn giữa ngang/dọc (sai tối đa nửa pixel trên lưới tâm
+    /// VI: pixel).
+    #[test]
+    fn i8_orange_glyph_keeps_centered_in_frame() {
+        for (letter, bytes) in [("V", V), ("E", E)] {
+            for size in (16u16..=64).step_by(4) {
+                let (_, _, image) = pick_entry(bytes, u32::from(size)).expect("entry");
+                let (width, height, pixels) = decode_png(image);
+                assert_eq!((width, height), (size, size));
+                let (mut orange, mut min_x, mut max_x) = (0usize, u16::MAX, 0u16);
+                let (mut min_y, mut max_y) = (u16::MAX, 0u16);
+                for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                    if pixel[3] < 128 {
+                        continue;
+                    }
+                    let is_orange = pixel[0] >= 240
+                        && pixel[0].saturating_sub(pixel[1]) > 55
+                        && pixel[1] > pixel[2];
+                    if is_orange {
+                        orange += 1;
                         let pixel_index = u16::try_from(index).expect("chi so pixel vua u16");
                         let pos_x = pixel_index % width;
                         let pos_y = pixel_index / width;
@@ -179,9 +229,7 @@ mod tests {
                         max_y = max_y.max(pos_y);
                     }
                 }
-                assert!(sage > 0, "{letter} {size}px thieu nen Sage");
-                assert!(dark > 0, "{letter} {size}px thieu muc dam");
-                assert!(orange > 0, "{letter} {size}px thieu net cam");
+                assert!(orange > 0, "{letter} {size}px thieu chu cam");
                 let center_twice = i32::from(size) - 1;
                 assert!(
                     (i32::from(min_x) + i32::from(max_x) - center_twice).abs() <= 1,
@@ -190,32 +238,6 @@ mod tests {
                 assert!(
                     (i32::from(min_y) + i32::from(max_y) - center_twice).abs() <= 1,
                     "{letter} {size}px lech doc: y={min_y}..={max_y}"
-                );
-            }
-        }
-    }
-
-    /// EN: D29 — the tile background is solid Sage `#c3d8c5` from top to bottom, not a gradient.
-    /// VI: D29 — nền tile là màu Sage phẳng `#c3d8c5` từ trên xuống dưới, không phải gradient.
-    #[test]
-    fn i8_sage_tile_background_is_solid_not_gradient() {
-        for (letter, bytes) in [("V", V), ("E", E)] {
-            let (_, _, image) = pick_entry(bytes, 64).expect("entry 64");
-            let (width, height, pixels) = decode_png(image);
-            assert_eq!((width, height), (64, 64));
-            for (pos_x, pos_y) in [
-                (12_u16, 24_u16),
-                (12, 40),
-                (52, 24),
-                (52, 40),
-                (32, 8),
-                (32, 56),
-            ] {
-                let offset = (usize::from(pos_y) * 64 + usize::from(pos_x)) * 4;
-                assert_eq!(
-                    &pixels[offset..offset + 4],
-                    &[195, 216, 197, 255],
-                    "{letter}: nen tai ({pos_x},{pos_y}) phai la Sage phang #c3d8c5"
                 );
             }
         }
