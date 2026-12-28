@@ -2781,7 +2781,7 @@ dependencies = [
 
 [[package]]
 name = "uvi-app"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "arc-swap",
  "embed-resource",
@@ -2795,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "uvi-config"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "toml 0.8.23",
@@ -2804,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "uvi-lang"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "arrayvec",
  "unicode-normalization",
@@ -2812,7 +2812,7 @@ dependencies = [
 
 [[package]]
 name = "uvi-selftest"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "uvi-session",
  "uvi-win",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "uvi-session"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "arrayvec",
  "smallvec",
@@ -2830,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "uvi-settings"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "cpui",
  "uvi-config",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "uvi-update"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "uvi-win"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "png",
  "thiserror 2.0.21",
