@@ -81,13 +81,17 @@ pub(crate) fn push_char(out: &mut ArrayString<MAX_OUT>, ch: char, compound: bool
     }
 }
 
-/// Ap chu hoa cho mot ky tu. Tieng Viet luon map 1-1 (khong co `ß`), nhung van
-/// lay ky tu dau tien de khong bao gio panic.
+/// EN: Uppercase one character; if the Unicode mapping expands to several characters, keep it.
+/// VI: Viết hoa một ký tự; nếu ánh xạ Unicode mở rộng thành nhiều ký tự thì giữ nguyên ký tự đó.
 pub(crate) fn apply_case(ch: char, upper: bool) -> char {
     if !upper || ch.is_uppercase() {
         return ch;
     }
-    ch.to_uppercase().next().unwrap_or(ch)
+    // EN: Do not silently drop characters when Unicode uppercasing expands (e.g. `ß`).
+    // VI: Không âm thầm cắt ký tự khi ánh xạ Unicode khi viết hoa mở rộng thành nhiều ký tự.
+    let mut mapped = ch.to_uppercase();
+    let first = mapped.next().unwrap_or(ch);
+    if mapped.next().is_some() { ch } else { first }
 }
 
 /// Dat dau thanh len mot am tiet da co san (dung cho test va cho duong doc lai).
@@ -197,5 +201,12 @@ mod tests {
         )
         .to_string();
         assert_eq!(out, "TrUong");
+    }
+
+    #[test]
+    fn apply_case_keeps_expanding_uppercase() {
+        // EN: A multi-character uppercase mapping is not truncated to its first character.
+        // VI: Ánh xạ viết hoa nhiều ký tự không bị cắt còn ký tự đầu tiên.
+        assert_eq!(apply_case('ß', true), 'ß');
     }
 }

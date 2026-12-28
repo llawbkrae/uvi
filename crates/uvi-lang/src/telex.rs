@@ -21,6 +21,51 @@ use crate::typed::MAX_KEYS;
 /// (`ArrayString::len()` dem **byte**, khong dem ky tu — vi vay phai giu rieng so ky tu.)
 pub const MAX_BASE: usize = MAX_KEYS * 4;
 
+/// EN: Escape latch after a tone/modifier escape: the next tone/modifier is literal
+/// EN: until a tone applies successfully (only a circumflex escape allows a tone).
+/// VI: Khoá escape sau khi huỷ dấu/modifier: phím dấu/modifier kế tiếp là literal cho tới
+/// VI: khi một dấu thanh được áp dụng thành công (chỉ escape kiểu mũ cho phép phím dấu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EscapeKind {
+    Tone,
+    Circumflex,
+    Horn,
+    Breve,
+    Stroke,
+}
+
+/// EN: Lowercase a key without losing case information for non-1:1 Unicode mappings.
+/// VI: Hạ chữ thường một phím mà không làm mất thông tin hoa/thường với ánh xạ Unicode không 1-1.
+fn fold_case(raw: char) -> Option<(char, bool)> {
+    let mut lower = raw.to_lowercase();
+    let low = lower.next()?;
+    if lower.next().is_some() {
+        return None;
+    }
+    if low == raw {
+        return Some((low, false));
+    }
+    if !raw.is_uppercase() {
+        return None;
+    }
+    let mut upper = low.to_uppercase();
+    let up = upper.next()?;
+    if upper.next().is_none() && up == raw {
+        Some((low, true))
+    } else {
+        None
+    }
+}
+
+/// EN: Characters whose following tone/modifier keys must stay literal to preserve input:
+/// EN: precomposed Vietnamese vowels carrying a tone, combining marks and foreign symbols.
+/// VI: Ký tự mà các phím dấu/modifier sau phải giữ literal để bảo toàn đầu vào:
+/// VI: nguyên âm Việt dựng sẵn đã có thanh, dấu tổ hợp và ký hiệu ngoài ASCII.
+fn is_opaque_input(c: char) -> bool {
+    crate::tone::strip(c).is_some_and(|(_, tone)| tone.is_some())
+        || (!c.is_ascii() && !c.is_alphanumeric())
+}
+
 /// Map phim dau thanh.
 fn tone_key(k: char) -> Option<Tone> {
     match k {
@@ -116,7 +161,13 @@ impl Base {
     }
 
     /// Phim dau thanh. Tra `true` neu phim nay la phim dau (da xu ly hoac da bo qua).
-    fn apply_tone_key(&mut self, k: char, upper: bool, tone: &mut Option<Tone>) -> bool {
+    fn apply_tone_key(
+        &mut self,
+        k: char,
+        upper: bool,
+        tone: &mut Option<Tone>,
+        escape: &mut Option<EscapeKind>,
+    ) -> bool {
         let Some(t) = tone_key(k) else {
             return false;
         };
@@ -127,10 +178,32 @@ impl Base {
             // Gõ lặp phím dấu -> huỷ dấu và thành chữ thường (vd. "ass" -> "as").
             *tone = None;
             self.push(k, upper);
+            *escape = Some(EscapeKind::Tone);
         } else {
             *tone = Some(t);
+            *escape = None;
         }
         true
+    }
+
+    /// EN: Strip the circumflex of the last plain/`â` vowel after horn-ing `u` (P1/P5).
+    /// VI: Bỏ mũ của nguyên âm `a/â` cuối cùng sau khi móc `u` (P1/P5).
+    fn clear_sister_circumflex(buf: &mut [(char, bool)]) {
+        if let Some(a) = (0..buf.len())
+            .rev()
+            .find(|&i| matches!(buf[i].0, 'a' | 'â'))
+            && buf[a].0 == 'â'
+        {
+            buf[a].0 = 'a';
+        }
+    }
+
+    /// EN: Clear a preceding horned `ư` when circumflex is applied to `o`.
+    /// VI: Xoá `ư` đứng ngay trước khi áp mũ lên `o`.
+    fn clear_leading_horn_u(buf: &mut [(char, bool)], o_idx: usize) {
+        if o_idx > 0 && buf[o_idx - 1].0 == 'ư' {
+            buf[o_idx - 1].0 = 'u';
+        }
     }
 
     /// EN: Applies one `w` key: Telex modifier for ă/ơ/ư, or escape/literal.
@@ -142,7 +215,7 @@ impl Base {
     /// VI: Quét cả buffer theo thứ tự ưu tiên, bỏ cổng kiểm tra hợp lệ (R7):
     /// `ua`→ưa, `uo`→ươ, `oa`→oă, huỷ khi đã có dấu, rồi u/o/a đơn.
     /// `w` được phép đứng bất kỳ đâu sau nguyên âm, không chỉ kề nó.
-    fn apply_w(&mut self, upper: bool) {
+    fn apply_w(&mut self, upper: bool, escape: &mut Option<EscapeKind>) {
         // EN: Pop the whole buffer so any position can be edited on the stack; no heap.
         // VI: Pop cả buffer để sửa được vị trí bất kỳ trên stack; không cấp phát heap.
         let mut buf: ArrayVec<(char, bool), MAX_KEYS> = ArrayVec::new();
@@ -176,6 +249,7 @@ impl Base {
         }) && let Some(u) = (0..n).rev().find(|&i| buf[i].0 == 'u' && !qu_u(&buf, i))
         {
             buf[u].0 = 'ư';
+            Self::clear_sister_circumflex(&mut buf);
             handled = true;
         }
 
@@ -190,6 +264,7 @@ impl Base {
                 buf[i].0 = 'u';
                 buf[i + 1].0 = 'o';
                 literal_w = true;
+                *escape = Some(EscapeKind::Horn);
             } else {
                 buf[i].0 = 'ư';
                 buf[i + 1].0 = 'ơ';
@@ -208,24 +283,23 @@ impl Base {
             handled = true;
         }
 
-        // P4: escape when a horn/breve already exists: revert every marked vowel, `w` literal.
-        // VI: huỷ khi đã có móc/trăng: trả mọi nguyên âm có dấu về gốc, `w` literal.
+        // P4: escape the last marked vowel only (horn before breve), then emit literal `w`.
+        // VI: huỷ nguyên âm có dấu cuối cùng (móc trước trăng), rồi ghi `w` literal.
         if !handled {
-            let mut any = false;
-            for item in &mut buf {
-                let plain = match item.0 {
-                    'ă' => Some('a'),
-                    'ơ' => Some('o'),
-                    'ư' => Some('u'),
-                    _ => None,
-                };
-                if let Some(p) = plain {
-                    item.0 = p;
-                    any = true;
+            if let Some(horned) = (0..n).rev().find(|&i| matches!(buf[i].0, 'ơ' | 'ư')) {
+                // EN: The companion-horn rule clears `ư` before clearing `ơ`.
+                // VI: Luật móc đi kèm xoá `ư` trước khi xoá `ơ`.
+                if buf[horned].0 == 'ơ' && horned > 0 && buf[horned - 1].0 == 'ư' {
+                    buf[horned - 1].0 = 'u';
                 }
-            }
-            if any {
+                buf[horned].0 = if buf[horned].0 == 'ư' { 'u' } else { 'o' };
                 literal_w = true;
+                *escape = Some(EscapeKind::Horn);
+                handled = true;
+            } else if let Some(breved) = (0..n).rev().find(|&i| buf[i].0 == 'ă') {
+                buf[breved].0 = 'a';
+                literal_w = true;
+                *escape = Some(EscapeKind::Breve);
                 handled = true;
             }
         }
@@ -242,6 +316,7 @@ impl Base {
             };
             if let Some(u) = target {
                 buf[u].0 = 'ư';
+                Self::clear_sister_circumflex(&mut buf);
                 handled = true;
             }
         }
@@ -286,7 +361,7 @@ impl Base {
     /// VI: Áp phím mũ Telex (`a`/`e`/`o`). Nguyên âm đích không cần liền kề: free-marking đi qua
     /// VI: phụ âm xen giữa (vd. `lenehj` → `lệnh`), nhưng không băng qua nguyên âm khác + phụ âm
     /// VI: hoặc một phụ âm đơn không thể làm coda.
-    fn apply_circumflex(&mut self, k: char, upper: bool) {
+    fn apply_circumflex(&mut self, k: char, upper: bool, escape: &mut Option<EscapeKind>) {
         // EN: Pop the whole buffer so a target before intervening characters can be edited on stack.
         // VI: Pop cả buffer để sửa được đích đứng trước các ký tự xen giữa trên stack.
         let mut buf: ArrayVec<(char, bool), MAX_KEYS> = ArrayVec::new();
@@ -336,34 +411,56 @@ impl Base {
 
         let mut changed = false;
         if let Some(i) = target {
-            let cross_vowel_and_consonant = crossed_other_vowel && consonants > 0;
-            let bad_single_coda = !crossed_other_vowel
-                && consonants == 1
-                && !matches!(single_coda, Some('c' | 'k' | 'm' | 'n' | 'p' | 't'));
-            if !cross_vowel_and_consonant && !bad_single_coda {
-                match (k, buf[i].0) {
-                    ('a', 'a' | 'ă') => {
+            match (k, buf[i].0) {
+                ('a', 'â') | ('e', 'ê') | ('o', 'ô') => {
+                    // EN: Second press on an already marked vowel: revert it and emit literal key.
+                    // EN: Adjacent toggle does not set a latch with spell check off; a non-adjacent
+                    // EN: toggle does (circumflex escape).
+                    // VI: Bấm lại trên nguyên âm đã có mũ: bỏ mũ và ghi phím literal.
+                    // VI: Toggle liền kề không đặt khoá khi tắt spell check; toggle không liền kề thì có.
+                    let adjacent = i + 1 == buf.len();
+                    buf[i].0 = k;
+                    self.restore_buf(&buf);
+                    self.push(k, upper);
+                    if !adjacent {
+                        *escape = Some(EscapeKind::Circumflex);
+                    }
+                    return;
+                }
+                ('a', 'ă') => {
+                    // EN: Switching breve to circumflex is allowed unless another vowel is crossed.
+                    // VI: Đổi trăng sang mũ được phép trừ khi băng qua nguyên âm khác.
+                    if !crossed_other_vowel {
                         buf[i].0 = 'â';
                         changed = true;
                     }
-                    ('e', 'e') => {
-                        buf[i].0 = 'ê';
-                        changed = true;
-                    }
-                    ('o', 'o' | 'ơ') => {
-                        buf[i].0 = 'ô';
-                        changed = true;
-                    }
-                    ('a', 'â') | ('e', 'ê') | ('o', 'ô') => {
-                        // EN: Second press on an already marked vowel: revert it and emit literal key.
-                        // VI: Bấm lại trên nguyên âm đã có mũ: bỏ mũ và ghi phím literal.
-                        buf[i].0 = k;
-                        self.restore_buf(&buf);
-                        self.push(k, upper);
-                        return;
-                    }
-                    _ => {}
                 }
+                ('o', 'ơ') => {
+                    // EN: Switching horn to circumflex is always allowed across vowels.
+                    // VI: Đổi móc sang mũ luôn được phép khi băng qua nguyên âm.
+                    buf[i].0 = 'ô';
+                    Self::clear_leading_horn_u(&mut buf, i);
+                    changed = true;
+                }
+                ('a', 'a') | ('e', 'e') | ('o', 'o') => {
+                    let cross_vowel_and_consonant = crossed_other_vowel && consonants > 0;
+                    let bad_single_coda = !crossed_other_vowel
+                        && consonants == 1
+                        && !matches!(single_coda, Some('c' | 'k' | 'm' | 'n' | 'p' | 't'));
+                    if !cross_vowel_and_consonant && !bad_single_coda {
+                        buf[i].0 = match k {
+                            'a' => 'â',
+                            'e' => 'ê',
+                            'o' => 'ô',
+                            _ => k,
+                        };
+                        if k == 'o' {
+                            Self::clear_leading_horn_u(&mut buf, i);
+                        }
+                        changed = true;
+                    }
+                }
+                _ => {}
             }
         }
         self.restore_buf(&buf);
@@ -374,7 +471,7 @@ impl Base {
 
     /// EN: `dd` -> đ; D20 also lets a later `d` mark a leading `d` + vowel, or cancel `đ`.
     /// VI: `dd` -> đ; D20 cho phép `d` sau đánh dấu `d` đầu + nguyên âm, hoặc huỷ `đ`.
-    fn apply_d(&mut self, upper: bool) {
+    fn apply_d(&mut self, upper: bool, escape: &mut Option<EscapeKind>) {
         let len = usize::from(self.len);
         match self.nth_from_end(0) {
             Some(('đ', u)) => {
@@ -382,6 +479,7 @@ impl Base {
                 self.push('d', u);
                 self.push('d', upper);
                 self.d_spent = true;
+                *escape = Some(EscapeKind::Stroke);
             }
             Some(('d', u)) => {
                 if len == 1 {
@@ -411,6 +509,7 @@ impl Base {
                         self.replace_first('d');
                         self.push('d', upper);
                         self.d_spent = true;
+                        *escape = Some(EscapeKind::Stroke);
                     }
                     _ => self.push('d', upper),
                 }
@@ -435,21 +534,54 @@ pub fn fold(keys: &[char]) -> (ArrayString<MAX_BASE>, Option<Tone>, CaseMask) {
     );
     let mut base = Base::new();
     let mut tone: Option<Tone> = None;
+    let mut escape: Option<EscapeKind> = None;
+    let mut opaque = false;
 
     for &raw in keys {
-        // Phan tich am tiet lam tren chu thuong; case giu lai trong mask.
-        let k = raw.to_lowercase().next().unwrap_or(raw);
-        let upper = raw.is_uppercase();
+        // EN: Keep characters with non-1:1 case mappings verbatim so literal input is preserved.
+        // VI: Giữ nguyên ký tự có ánh xạ hoa/thường không 1-1 để bảo toàn đầu vào literal.
+        let Some((k, upper)) = fold_case(raw) else {
+            base.push(raw, false);
+            continue;
+        };
 
-        if base.apply_tone_key(k, upper, &mut tone) {
+        // EN: Once precomposed/combining input appears, keep the rest literal to preserve it.
+        // VI: Khi đã có ký tự dựng sẵn/dấu tổ hợp, giữ phần còn lại literal để bảo toàn.
+        if opaque {
+            base.push(k, upper);
+            continue;
+        }
+        if is_opaque_input(k) {
+            base.push(k, upper);
+            opaque = true;
+            continue;
+        }
+
+        if tone_key(k).is_some() {
+            // EN: An active tone/horn/breve/stroke escape blocks the next tone; a circumflex
+            // EN: escape lets the tone through.
+            // VI: Escape kiểu dấu/móc/trăng/nét chặn phím dấu kế tiếp; escape kiểu mũ cho
+            // VI: phím dấu đi qua.
+            if escape.is_some_and(|kind| kind != EscapeKind::Circumflex) {
+                base.push(k, upper);
+            } else {
+                base.apply_tone_key(k, upper, &mut tone, &mut escape);
+            }
+            continue;
+        }
+
+        // EN: Any active escape blocks the next Telex modifier as a literal key.
+        // VI: Mọi escape đang hoạt động biến phím modifier Telex kế tiếp thành literal.
+        if escape.is_some() && matches!(k, 'w' | 'a' | 'e' | 'o' | 'd') {
+            base.push(k, upper);
             continue;
         }
 
         match k {
             'z' if base.has_vowel() && tone.is_some() => tone = None,
-            'w' => base.apply_w(upper),
-            'a' | 'e' | 'o' => base.apply_circumflex(k, upper),
-            'd' => base.apply_d(upper),
+            'w' => base.apply_w(upper, &mut escape),
+            'a' | 'e' | 'o' => base.apply_circumflex(k, upper, &mut escape),
+            'd' => base.apply_d(upper, &mut escape),
             _ => base.push(k, upper),
         }
     }
@@ -601,6 +733,100 @@ mod tests {
         assert_eq!(t("ow"), "ơ");
         assert_eq!(t("uw"), "ư");
         assert_eq!(t("uow"), "ươ");
+    }
+
+    #[test]
+    fn a3_escape_latch_after_tone_cancel() {
+        // EN: Escape latch keeps the next tone/modifier literal; tone cancellations lock it.
+        // VI: Khoá escape giữ phím dấu/modifier kế tiếp literal; huỷ dấu thì khoá lại.
+        assert_eq!(t("asss"), "ass");
+        assert_eq!(t("assf"), "asf");
+    }
+
+    #[test]
+    fn a3_escape_latch_after_w_escape() {
+        // EN: After a horn/breve escape, the next key (even a tone key) is literal.
+        // VI: Sau escape móc/trăng, phím kế tiếp (kể cả phím dấu) là literal.
+        assert_eq!(t("awws"), "aws");
+        assert_eq!(t("awww"), "aww");
+        assert_eq!(t("awwa"), "awa");
+        assert_eq!(t("uowws"), "uows");
+        assert_eq!(t("uowww"), "uoww");
+    }
+
+    #[test]
+    fn a3_escape_latch_after_d_escape() {
+        // EN: Cancelling `đ` locks following tone/modifier keys; forward typing keeps them literal.
+        // VI: Huỷ `đ` khoá phím dấu/modifier kế tiếp; khi gõ xuôi chúng vẫn là literal.
+        assert_eq!(t("ddids"), "dids");
+        assert_eq!(t("didd"), "did");
+        assert_eq!(t("diddd"), "didd");
+    }
+
+    #[test]
+    fn a3_circumflex_toggle_allowed_with_coda() {
+        // EN: Reference behavior allows removing/switching circumflex even with coda or crossed vowel;
+        // EN: a non-adjacent toggle locks the next modifier, but a tone still applies.
+        // VI: Cho bỏ/đổi mũ dù có coda hay băng qua nguyên âm; toggle không liền kề
+        // VI: khoá modifier kế tiếp, còn phím dấu vẫn áp dụng.
+        assert_eq!(t("baaga"), "baga");
+        assert_eq!(t("baagas"), "bagá");
+        assert_eq!(t("baaba"), "baba");
+        assert_eq!(t("baabaa"), "babaa");
+        assert_eq!(t("baania"), "bania");
+        assert_eq!(t("awoa"), "ăoa");
+        assert_eq!(t("eawia"), "eăia");
+    }
+
+    #[test]
+    fn a3_w_horn_clears_sister_circumflex() {
+        // EN: Horn-ing `u` in P1/P5 also removes the circumflex of the sister `a`.
+        // VI: Móc `u` ở P1/P5 cũng bỏ mũ của `a` đi kèm.
+        assert_eq!(t("uaaw"), "ưa");
+        assert_eq!(t("aauw"), "aư");
+        assert_eq!(t("UAAW"), "ƯA");
+    }
+
+    #[test]
+    fn a3_circumflex_clears_companion_horn_u() {
+        // EN: Applying circumflex to `o`/`ơ` removes the horn of a preceding `ư`.
+        // VI: Áp mũ lên `o`/`ơ` xoá móc của `ư` đứng ngay trước.
+        assert_eq!(t("uowo"), "uô");
+        assert_eq!(t("uowoo"), "uoo");
+        assert_eq!(t("uwoo"), "uô");
+    }
+
+    #[test]
+    fn a3_w_escape_clears_last_marked_vowel_only() {
+        // EN: P4 clears only the last horned/breved vowel, not every marked vowel.
+        // VI: P4 chỉ xoá nguyên âm có dấu cuối cùng, không xoá mọi nguyên âm có dấu.
+        assert_eq!(t("owuaww"), "ơuaw");
+        assert_eq!(t("owuawws"), "ơuaws");
+    }
+
+    #[test]
+    fn a3_unicode_case_preserves_non_bijective() {
+        // EN: Characters whose Unicode case mapping is not 1:1 stay literal, not truncated.
+        // VI: Ký tự có ánh xạ hoa/thường Unicode không 1-1 được giữ literal, không bị cắt.
+        for keys in ["İ", "ẞ", "ǅ", "ǈ", "Ǆ", "ǆ", "ᾈ", "İs", "ẞs", "ǅs"] {
+            assert_eq!(t(keys), keys, "literal must be preserved: {keys:?}");
+        }
+    }
+
+    #[test]
+    fn a3_precomposed_and_nfd_input_stays_literal() {
+        // EN: Precomposed accented vowels and combining marks are preserved; later marks stay literal.
+        // VI: Nguyên âm dựng sẵn có dấu và dấu tổ hợp được giữ nguyên; phím dấu sau đó là literal.
+        for keys in ["việj", "việtj", "Ệj", "Ệjs", "vệj", "mệj"] {
+            assert_eq!(
+                t(keys),
+                keys,
+                "precomposed input must be preserved: {keys:?}"
+            );
+        }
+        let nfd = "e\u{0323}\u{0302}s";
+        assert_eq!(t(nfd), nfd);
+        assert_eq!(t("e\u{0323}\u{0302}"), "e\u{0323}\u{0302}");
     }
 
     #[test]
