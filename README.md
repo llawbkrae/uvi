@@ -2,15 +2,15 @@
 
 `uvi` là bộ gõ tiếng Việt cho Windows 10/11 x64, viết bằng Rust. Ở V mode, ứng dụng xử lý kiểu gõ **Simple Telex** (ví dụ gõ `owf` được `ờ`) với hai bảng mã Unicode và Unicode Compound. Ở E mode, phím đi qua nguyên vẹn như khi không có bộ gõ (gõ `owf` ra đúng `owf`).
 
-> **Trạng thái:** bản hiện tại là **0.1.0**, phân phối dạng portable (giải nén là chạy, không có bộ cài) và **chưa ký số**. Hãy sao lưu dữ liệu quan trọng trước khi dùng.
+> **Trạng thái:** bản hiện tại là **0.2.0**, phân phối dạng portable (giải nén là chạy, không có bộ cài) và **chưa ký số**. Hãy sao lưu dữ liệu quan trọng trước khi dùng.
 
 ## Tải và cài đặt
 
-1. Mở [trang Releases](https://github.com/llawbkrae/uvi/releases) và tải hai tệp của bản cần dùng: `uvi-v<version>-windows-x64.zip` cùng tệp `.zip.sha256` đi kèm (ví dụ với bản hiện tại: `uvi-v0.1.0-windows-x64.zip`).
+1. Mở [trang Releases](https://github.com/llawbkrae/uvi/releases) và tải hai tệp của bản cần dùng: `uvi-v<version>-windows-x64.zip` cùng tệp `.zip.sha256` đi kèm (ví dụ với bản hiện tại: `uvi-v0.2.0-windows-x64.zip`).
 2. Kiểm tra SHA-256 (dấu vân tay điện tử của tệp tải về) trước khi giải nén. Mở PowerShell tại thư mục chứa tệp ZIP rồi chạy:
 
    ```powershell
-   $zip = '.\uvi-v0.1.0-windows-x64.zip'
+   $zip = '.\uvi-v0.2.0-windows-x64.zip'
    $expected = (Get-Content "$zip.sha256").Split()[0]
    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ieq $expected) { 'SHA-256: OK' } else { 'SHA-256: SAI' }
    ```
