@@ -2,8 +2,7 @@
 //! VI: I1 + I3 + About — các control Settings, hàng Chế độ gõ/chế độ mặc định/giao diện, reset, dòng About.
 
 use cpui::{
-    Align, App, AppControl, Appearance, Bitmap, IconName, Options, Side, Style, TextScale, Theme,
-    Ui, Window,
+    App, AppControl, Appearance, Bitmap, IconName, Options, Style, TextScale, Theme, Ui, Window,
 };
 use std::io;
 use uvi_config::{CodeTable, Config, DefaultMode, Hotkey, Language, ThemeMode};
@@ -99,6 +98,8 @@ struct Strings {
     tone: &'static str,
     tone_new: &'static str,
     tone_old: &'static str,
+    tone_new_tip: &'static str,
+    tone_old_tip: &'static str,
     hotkey: &'static str,
     beep: &'static str,
     debug_log: &'static str,
@@ -149,6 +150,8 @@ fn strings(lang: Language) -> Strings {
             tone: "Đặt dấu",
             tone_new: "Kiểu mới",
             tone_old: "Kiểu cũ",
+            tone_new_tip: "Kiểu mới: hoà thuý",
+            tone_old_tip: "Kiểu cũ: hòa thúy",
             hotkey: "Tổ hợp chuyển V/E",
             beep: "Bíp khi chuyển V/E",
             debug_log: "Ghi log gỡ lỗi",
@@ -194,6 +197,8 @@ fn strings(lang: Language) -> Strings {
             tone: "Tone marks",
             tone_new: "New style",
             tone_old: "Old style",
+            tone_new_tip: "New style: hoà thuý",
+            tone_old_tip: "Old style: hòa thúy",
             hotkey: "Mode switch hotkey",
             beep: "Beep on switch",
             debug_log: "Debug log",
@@ -325,39 +330,24 @@ fn next_theme(theme: ThemeMode) -> ThemeMode {
     }
 }
 
-/// EN: Language combo box: globe icon at the start, current language, chevron; menu opens upward.
-/// VI: Combo box ngôn ngữ: icon quả địa cầu ở đầu, ngôn ngữ hiện tại, chevron; menu mở lên trên.
+/// EN: Language combo: globe icon outside the small select; the menu is as wide as the select,
+/// EN: puts the current-row check at the right and switches language on choice.
+/// VI: Combo ngôn ngữ: icon quả địa cầu nằm ngoài select cỡ nhỏ; menu rộng bằng select, dấu
+/// VI: tích hàng đang chọn ở bên phải và chọn xong đổi ngôn ngữ.
 fn language_combo(ui: &mut Ui<'_>, value: &mut Language, label: &str) -> bool {
-    let current = match *value {
-        Language::Vi => "Tiếng Việt",
-        Language::En => "English",
-    };
-    let trigger = ui
-        .button(current)
-        .small()
-        .outline()
-        .icon(IconName::Globe)
-        .icon_end(IconName::ChevronDown)
-        .aria_label(label)
-        .response();
-    let mut changed = false;
-    ui.dropdown_menu(&trigger)
-        .side(Side::Top)
-        .align(Align::End)
-        .children(|ui| {
-            for &(option, text) in LANGUAGE_OPTIONS {
-                let item = if option == *value {
-                    ui.menu_item(text).icon(IconName::Check)
-                } else {
-                    ui.menu_item(text)
-                };
-                if item.clicked() {
-                    *value = option;
-                    changed = true;
-                }
-            }
-        });
-    changed
+    let quiet = quiet_select_theme(&ui.theme());
+    ui.row().items_center().gap(4).children(|ui| {
+        ui.icon(IconName::Globe).size(14);
+        ui.with_theme(quiet, |ui| {
+            ui.select(value, LANGUAGE_OPTIONS)
+                .small()
+                // EN: Extra width leaves room for the selected-row check mark at the popup's right edge.
+                // VI: Nới rộng để dấu tích của hàng đang chọn không bị cắt ở mép phải popup.
+                .w(120)
+                .aria_label(label)
+                .changed()
+        })
+    })
 }
 
 /// EN: D28 — palette for the hotkey/default Selects: an open border uses `border_strong` like the
@@ -551,7 +541,7 @@ fn chip(ui: &mut Ui<'_>, on: &mut bool, label: &str, changed: &mut bool) {
 fn choice_pills<T: PartialEq + Copy>(
     ui: &mut Ui<'_>,
     value: &mut T,
-    options: &[(T, &str)],
+    options: &[(T, &str, Option<&str>)],
 ) -> bool {
     let t = ui.theme();
     let mut changed = false;
@@ -562,12 +552,16 @@ fn choice_pills<T: PartialEq + Copy>(
         .rounded(8)
         .bg(t.muted)
         .children(|ui| {
-            for &(choice, label) in options {
+            for &(choice, label, tip) in options {
                 let selected = *value == choice;
-                let response = if selected {
+                let button = if selected {
                     ui.button(label).small().primary()
                 } else {
                     ui.button(label).small().ghost()
+                };
+                let response = match tip {
+                    Some(tip) => button.tooltip(tip),
+                    None => button,
                 };
                 if response.clicked() && !selected {
                     *value = choice;
@@ -912,7 +906,7 @@ impl App for SettingsApp {
                                 choice_pills(
                                     ui,
                                     &mut mode_is_vn,
-                                    &[(true, s.mode_vi), (false, s.mode_en)],
+                                    &[(true, s.mode_vi, None), (false, s.mode_en, None)],
                                 )
                             });
                             if mode_changed {
@@ -930,8 +924,8 @@ impl App for SettingsApp {
                                         ui,
                                         &mut cfg.input.code_table,
                                         &[
-                                            (CodeTable::Unicode, s.unicode),
-                                            (CodeTable::UnicodeCompound, s.unicode_compound),
+                                            (CodeTable::Unicode, s.unicode, None),
+                                            (CodeTable::UnicodeCompound, s.unicode_compound, None),
                                         ],
                                     )
                                 },
@@ -951,7 +945,10 @@ impl App for SettingsApp {
                                     choice_pills(
                                         ui,
                                         &mut cfg.input.modern_ortho,
-                                        &[(true, s.tone_new), (false, s.tone_old)],
+                                        &[
+                                            (true, s.tone_new, Some(s.tone_new_tip)),
+                                            (false, s.tone_old, Some(s.tone_old_tip)),
+                                        ],
                                     )
                                 },
                             );
@@ -2523,6 +2520,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// EN: The two "Tone marks" pills carry a tooltip showing the old/new style example; the
+    /// EN: descriptions follow the interface language and clicking still changes the choice.
+    /// VI: Hai nút "Đặt dấu" có tooltip ví dụ kiểu mới/cũ; mô tả theo ngôn ngữ giao diện và
+    /// VI: bấm vẫn đổi lựa chọn bình thường.
+    #[test]
+    fn i1_tone_choice_pills_have_tooltips_in_both_languages() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("settings-tone-tips-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tao thu muc tam");
+        let path = dir.join("config.toml");
+        let mut app = SettingsApp::new(test_host(path));
+        app.cfg.ui.theme = ThemeMode::Light;
+        app.cfg.ui.language = Language::Vi;
+        let mut target =
+            cpui::Offscreen::new(WINDOW_WIDTH, WINDOW_HEIGHT, 1.0).expect("tao offscreen");
+        let mut ctx = cpui::Context::new(theme::light());
+
+        let description = |ctx: &cpui::Context, label: &str| {
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.role() == accesskit::Role::Button && node.label() == Some(label))
+                        .then_some(node.description())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("khong thay nut {label:?}"))
+                .to_owned()
+        };
+
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(description(&ctx, "Kiểu mới"), "Kiểu mới: hoà thuý");
+        assert_eq!(description(&ctx, "Kiểu cũ"), "Kiểu cũ: hòa thúy");
+
+        app.cfg.ui.language = Language::En;
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(description(&ctx, "New style"), "New style: hoà thuý");
+        assert_eq!(description(&ctx, "Old style"), "Old style: hòa thúy");
+
+        let old_style = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find_map(|(id, node)| {
+                (node.role() == accesskit::Role::Button && node.label() == Some("Old style"))
+                    .then_some(*id)
+            })
+            .expect("nut Old style");
+        let request = accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: old_style,
+            data: None,
+        };
+        assert!(ctx.accessibility_action(request));
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            !app.cfg.input.modern_ortho,
+            "bam Old style phai chon kieu cu"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// EN: Reset is plain "Reset" text only after a row differs from default; it sits right after that row's label word, controls stay right-aligned.
     /// VI: Reset là chữ "Reset" trơn chỉ hiện khi hàng khác mặc định; nó nằm ngay sau từ của nhãn hàng đó, điều khiển vẫn căn phải.
     #[test]
@@ -2895,10 +2956,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// EN: D24 language combo is a single button labelled for the UI language; its menu switches language.
-    /// VI: Combo ngôn ngữ D24 là một nút mang nhãn ngôn ngữ giao diện; menu của nó đổi ngôn ngữ.
+    /// EN: D24 language combo is a small select (globe icon outside); its menu is no wider than the
+    /// EN: select and switches the interface language.
+    /// VI: Combo ngôn ngữ D24 là select cỡ nhỏ (icon quả địa cầu nằm ngoài); menu không rộng hơn
+    /// VI: select và đổi ngôn ngữ giao diện.
     #[test]
-    fn d24_language_combo_button_menu_switches_language() {
+    fn d24_language_select_menu_switches_language() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/tmp")
             .join(format!("settings-lang-{}", std::process::id()));
@@ -2912,12 +2975,22 @@ mod tests {
         let mut ctx = cpui::Context::new(theme::light());
         ctx.frame(&mut target, &mut app);
 
-        let find = |ctx: &cpui::Context, label: &str| {
+        let find = |ctx: &cpui::Context, role: accesskit::Role, label: &str| {
             ctx.accessibility()
                 .nodes
                 .iter()
-                .find_map(|(id, node)| (node.label() == Some(label)).then_some(*id))
+                .find_map(|(id, node)| {
+                    (node.role() == role && node.label() == Some(label)).then_some(*id)
+                })
                 .unwrap_or_else(|| panic!("khong thay node {label:?}"))
+        };
+        let bounds = |ctx: &cpui::Context, id| {
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .find(|(node_id, _)| *node_id == id)
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("node khong co bounds"))
         };
         let click = |ctx: &mut cpui::Context, target_node| {
             let request = accesskit::ActionRequest {
@@ -2929,10 +3002,20 @@ mod tests {
             assert!(ctx.accessibility_action(request));
         };
 
-        let combo = find(&ctx, "Ngôn ngữ giao diện");
+        let combo = find(&ctx, accesskit::Role::ComboBox, "Ngôn ngữ giao diện");
+        let combo_bounds = bounds(&ctx, combo);
+        assert!(
+            combo_bounds.x1 - combo_bounds.x0 <= 120.0,
+            "combo ngon ngu phai gon (<=120 px): {combo_bounds:?}"
+        );
         click(&mut ctx, combo);
         ctx.frame(&mut target, &mut app);
-        let english = find(&ctx, "English");
+        let english = find(&ctx, accesskit::Role::ListBoxOption, "English");
+        let option_bounds = bounds(&ctx, english);
+        assert!(
+            option_bounds.x1 - option_bounds.x0 <= combo_bounds.x1 - combo_bounds.x0,
+            "menu ngon ngu khong duoc rong hon combo: option={option_bounds:?} combo={combo_bounds:?}"
+        );
         click(&mut ctx, english);
         ctx.frame(&mut target, &mut app);
         assert_eq!(app.cfg.ui.language, Language::En);
