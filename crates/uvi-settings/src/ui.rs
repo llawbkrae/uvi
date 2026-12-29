@@ -363,7 +363,13 @@ fn quiet_select_theme(theme: &Theme) -> Theme {
 /// EN: Options shared by `run_in_background` and every opened Settings window.
 /// VI: Options dùng chung cho `run_in_background` và mỗi lần mở cửa sổ Settings.
 pub(crate) fn window_options() -> Options {
-    let mut options = Options::new("uvi — Cài đặt")
+    // EN: Leave Options::icon unset so Windows uses the executable's multi-size icon resource
+    // EN: for the window; CPUI/winit would set only a single 64x64 HICON as ICON_SMALL, which
+    // EN: Task Manager renders garbled on the window row.
+    // VI: Không đặt Options::icon để Windows dùng icon resource đa kích thước của file thực thi
+    // VI: cho cửa sổ; CPUI/winit nếu đặt sẽ chỉ ghi một HICON 64x64 vào ICON_SMALL, khiến Task
+    // VI: Manager vẽ nhầm icon ở dòng cửa sổ.
+    Options::new("uvi — Cài đặt")
         .size(WINDOW_WIDTH, WINDOW_HEIGHT)
         // EN: D28 shares the status row; D32 adds 7 px so the debug warning keeps real bottom padding.
         // VI: D28 dùng chung hàng trạng thái; D32 thêm 7 px để cảnh báo debug vẫn có padding đáy thật sự.
@@ -376,11 +382,7 @@ pub(crate) fn window_options() -> Options {
         // VI: D31 — giữ khung resize để DWM bo góc ngoài trên Windows 11; min=max khoá kích thước.
         .resizable(true)
         .min_size(WINDOW_WIDTH, WINDOW_HEIGHT)
-        .max_size(WINDOW_WIDTH, WINDOW_HEIGHT);
-    if let Ok(icon) = Bitmap::from_png(include_bytes!("../assets/uvi-icon-sage-64.png")) {
-        options = options.icon(icon);
-    }
-    options
+        .max_size(WINDOW_WIDTH, WINDOW_HEIGHT)
 }
 
 /// EN: Result of a settings row with a reset button.
@@ -2127,18 +2129,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// EN: D24/D25/D28/D32 window is undecorated, 600×499 and carries the current UVI icon.
-    /// VI: Cửa sổ D24/D25/D28/D32 bỏ thanh tiêu đề Windows, 600×499 và mang icon UVI hiện hành.
+    /// EN: D24/D25/D28/D32 window is undecorated, 600×499; `Options::icon` stays unset so Windows
+    /// EN: uses the executable's multi-size icon resource.
+    /// VI: Cửa sổ D24/D25/D28/D32 bỏ thanh tiêu đề Windows, 600×499; `Options::icon` để trống để
+    /// VI: Windows dùng icon resource đa kích thước của file thực thi.
     #[test]
     fn d24_window_options_are_square_compact_and_use_uvi_icon() {
         let options = window_options();
         assert!(!options.decorations);
         assert_eq!(options.size, (WINDOW_WIDTH, WINDOW_HEIGHT));
-        let icon = options.icon.expect("icon UVI cho cua so");
-        assert_eq!(icon.size(), (64, 64));
-        let sage = Bitmap::from_png(include_bytes!("../assets/uvi-icon-sage-64.png"))
-            .expect("asset icon Sage phai decode duoc");
-        assert_eq!(icon, sage, "Options::icon phai dung icon UVI ban Sage");
+        assert!(
+            options.icon.is_none(),
+            "khong dat Options::icon de cua so dung icon resource da kich thuoc cua uvi.exe"
+        );
     }
 
     /// EN: D31 — the sizing frame enables DWM rounded outer corners while min=max keeps the window fixed.
@@ -2316,8 +2319,10 @@ mod tests {
         );
     }
 
-    /// EN: D30 — `Options::icon` and the titlebar share the flat lowercase uvi asset with a separate orange i dot.
-    /// VI: D30 — `Options::icon` và titlebar dùng chung asset uvi thường màu phẳng, có chấm chữ i cam tách rời.
+    /// EN: D30 — the titlebar uses the flat lowercase uvi asset with a separate orange i dot;
+    /// EN: `Options::icon` stays unset so Windows uses the executable's multi-size icon.
+    /// VI: D30 — titlebar dùng asset uvi thường màu phẳng, có chấm chữ i cam tách rời;
+    /// VI: `Options::icon` để trống để Windows dùng icon đa kích thước của file thực thi.
     #[test]
     fn d30_app_icon_asset_is_flat_lowercase_uvi_everywhere() {
         let asset = Bitmap::from_png(include_bytes!("../assets/uvi-icon-sage-64.png"))
@@ -2355,10 +2360,9 @@ mod tests {
         );
 
         let options = window_options();
-        assert_eq!(
-            options.icon,
-            Some(asset.clone()),
-            "Options::icon (taskbar/Alt+Tab) phải dùng asset mới"
+        assert!(
+            options.icon.is_none(),
+            "Options::icon phai de trong de icon cua so lay tu resource cua uvi.exe"
         );
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/tmp")
