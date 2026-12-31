@@ -90,6 +90,7 @@ Mặc định **tắt**. Khi bật mà không kèm Quản trị viên, `uvi` th�
 - Một số game chặn input giả lập nên không nhận được chữ thay thế.
 - Cửa sổ đang chạy quyền cao cần `uvi` cũng chạy elevated mới gõ được (giới hạn UIPI nêu trên).
 - `ArrowLeft/ArrowRight` chỉ mở lại được từ khi con trỏ dừng đúng **cuối từ** (trước dấu cách/dấu câu); đặt con trỏ giữa từ rồi gõ phím dấu không sửa dấu từ cũ. Sửa dấu bằng chuột (click vào từ) chưa được hỗ trợ.
+- Trên Firefox, `uvi` chèn tạm ký tự `U+202F` rồi xoá ngay để huỷ phần gợi ý autofill đang bôi chọn trước khi sửa chữ, nhờ đó giữ nguyên autofill của Firefox. Cách này áp dụng cho mọi ô nhập trong cửa sổ `firefox.exe`; ô từ chối ký tự đó (ví dụ `maxlength` đã đầy, ô OTP/số/email lọc ký tự) có thể bị mất thêm một ký tự.
 
 ## Gỡ cài đặt và dọn sạch
 

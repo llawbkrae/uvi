@@ -19,6 +19,9 @@ pub const MAGIC: usize = 0x7576_6900;
 static SENT: AtomicUsize = AtomicUsize::new(0);
 static FAILS: AtomicUsize = AtomicUsize::new(0);
 const UNICODE: u32 = kbd::KEYEVENTF_UNICODE.0;
+/// EN: AF1 — temporary bait that clears Firefox's selected inline-autofill suffix before edits.
+/// VI: AF1 — ký tự mồi tạm thời để xoá phần gợi ý inline đang được chọn của Firefox trước khi sửa.
+const FIREFOX_BAIT: u16 = 0x202F;
 
 /// EN: Result of one `SendInput` call: requested events, accepted events, and Win32 error.
 /// VI: Kết quả một lần gọi `SendInput`: số event yêu cầu, số event được nhận, lỗi Win32.
@@ -158,14 +161,37 @@ pub fn send_backspaces(n: u16) -> SendOutcome {
 /// VI: Gửi Backspace theo từng lô trên stack thay vì âm thầm dừng ở 48.
 fn send_backspaces_with(
     n: u16,
+    send_batch: impl FnMut(&[kbd::INPUT]) -> SendOutcome,
+) -> SendOutcome {
+    send_backspaces_with_bait(n, None, send_batch)
+}
+
+/// EN: AF1 — Firefox needs one bait character plus one extra Backspace per edit.
+/// VI: AF1 — Firefox cần một ký tự mồi cộng thêm một Backspace cho mỗi lần sửa.
+fn send_firefox_backspaces(n: u16) -> SendOutcome {
+    send_backspaces_with_bait(n, Some(FIREFOX_BAIT), send)
+}
+
+/// EN: Sends optional Unicode bait first, then `n + 1` Backspaces when baited; stack batches.
+/// VI: Gửi ký tự mồi Unicode trước nếu có, rồi `n + 1` Backspace khi có mồi; chia lô trên stack.
+fn send_backspaces_with_bait(
+    n: u16,
+    bait: Option<u16>,
     mut send_batch: impl FnMut(&[kbd::INPUT]) -> SendOutcome,
 ) -> SendOutcome {
     let mut inputs: [kbd::INPUT; 96] = from_fn(|_| kbd::INPUT::default());
     let mut total = SendOutcome::default();
-    let mut remaining = usize::from(n);
-    while remaining > 0 {
-        let count = remaining.min(48);
+    let mut remaining_backspaces = usize::from(n) + usize::from(bait.is_some());
+    let mut pending_bait = bait;
+    while remaining_backspaces > 0 {
         let mut k = 0usize;
+        if let Some(unit) = pending_bait.take() {
+            inputs[k] = key_event(0, unit, UNICODE);
+            inputs[k + 1] = key_event(0, unit, UNICODE | KEYUP);
+            k += 2;
+        }
+        let capacity = (inputs.len() - k) / 2;
+        let count = remaining_backspaces.min(capacity);
         for _ in 0..count {
             inputs[k] = key_event(0x08, 0, 0);
             inputs[k + 1] = key_event(0x08, 0, KEYUP);
@@ -173,7 +199,7 @@ fn send_backspaces_with(
         }
         let part = send_batch(&inputs[..k]);
         add_outcome(&mut total, part);
-        remaining -= count;
+        remaining_backspaces -= count;
         if part.sent != part.expected {
             break;
         }
@@ -195,7 +221,19 @@ fn add_outcome(total: &mut SendOutcome, part: SendOutcome) {
 pub fn apply(effect: &Effect) -> ApplyOutcome {
     let mut outcome = ApplyOutcome::default();
     if let Effect::Replace { backspaces, text } = effect {
-        outcome.backspaces = send_backspaces(*backspaces);
+        // EN: AF1 — Firefox turns inline autofill into selected text. A plain Backspace then
+        // EN: removes the completion instead of the typed character, so uvi's shadow would drift.
+        // EN: Inserting U+202F first replaces that selection; the extra Backspace removes the bait.
+        // EN: Applies to pure deletions too so uvi's state stays aligned with the field.
+        // VI: AF1 — Firefox biến gợi ý inline thành phần văn bản được chọn. Backspace thường khi đó
+        // VI: xoá phần gợi ý thay vì ký tự đã gõ, làm shadow của uvi lệch. Chèn U+202F trước để
+        // VI: thay chỗ vùng chọn; Backspace dư xoá ký tự mồi. Áp dụng cả khi xoá thuần để trạng thái
+        // VI: của uvi khớp ô nhập.
+        outcome.backspaces = if *backspaces > 0 && crate::focus::foreground_is_firefox() {
+            send_firefox_backspaces(*backspaces)
+        } else {
+            send_backspaces(*backspaces)
+        };
         outcome.text = send_text(text.as_str());
     }
     outcome
@@ -264,5 +302,80 @@ mod tests {
         assert_eq!(outcome.expected, 200);
         assert_eq!(outcome.sent, 200);
         assert_eq!(batches, 3);
+    }
+
+    /// EN: AF1 — reads fields of an event built by this module for assertions.
+    /// VI: AF1 — đọc các trường của event do module này tạo để kiểm tra.
+    fn input_fields(input: &kbd::INPUT) -> (u16, u16, u32) {
+        // SAFETY: EN — `key_event` sets INPUT_KEYBOARD, so `ki` is the active union member.
+        // SAFETY: VI — `key_event` đặt INPUT_KEYBOARD nên `ki` là thành viên union đang dùng.
+        unsafe {
+            let ki = input.Anonymous.ki;
+            (ki.wVk.0, ki.wScan, ki.dwFlags.0)
+        }
+    }
+
+    /// EN: AF1 — U+202F bait goes first, then one extra Backspace for Firefox.
+    /// VI: AF1 — ký tự mồi U+202F đi trước, rồi thêm một Backspace cho Firefox.
+    #[test]
+    fn af1_firefox_bait_precedes_one_extra_backspace() {
+        let mut events = Vec::new();
+        let outcome = send_backspaces_with_bait(1, Some(FIREFOX_BAIT), |batch| {
+            events.extend_from_slice(batch);
+            recording_batch(batch)
+        });
+        assert_eq!(outcome.expected, 6);
+        assert_eq!(outcome.sent, 6);
+        let fields: Vec<_> = events.iter().map(input_fields).collect();
+        assert_eq!(fields[0], (0, FIREFOX_BAIT, UNICODE));
+        assert_eq!(fields[1], (0, FIREFOX_BAIT, UNICODE | KEYUP));
+        assert_eq!(fields[2], (0x08, 0, 0));
+        assert_eq!(fields[3], (0x08, 0, KEYUP));
+        assert_eq!(fields[4], (0x08, 0, 0));
+        assert_eq!(fields[5], (0x08, 0, KEYUP));
+    }
+
+    /// EN: AF1 — bait is emitted once even when Firefox backspaces span several stack batches.
+    /// VI: AF1 — ký tự mồi chỉ gửi một lần dù Backspace Firefox trải qua nhiều lô trên stack.
+    #[test]
+    fn af1_firefox_bait_is_sent_once_across_batches() {
+        let mut events = Vec::new();
+        let mut batches = 0usize;
+        let outcome = send_backspaces_with_bait(100, Some(FIREFOX_BAIT), |batch| {
+            batches += 1;
+            events.extend_from_slice(batch);
+            recording_batch(batch)
+        });
+        assert_eq!(batches, 3);
+        assert_eq!(outcome.expected, 204);
+        assert_eq!(outcome.sent, 204);
+        let fields: Vec<_> = events.iter().map(input_fields).collect();
+        assert_eq!(fields[0], (0, FIREFOX_BAIT, UNICODE));
+        assert_eq!(fields[1], (0, FIREFOX_BAIT, UNICODE | KEYUP));
+        assert!(
+            fields[2..]
+                .iter()
+                .all(|&(vk, scan, _)| vk == 0x08 && scan == 0)
+        );
+        assert_eq!(
+            fields
+                .iter()
+                .filter(|&&(vk, _, flags)| vk == 0x08 && flags == 0)
+                .count(),
+            101
+        );
+    }
+
+    /// EN: AF1 — ordinary apps keep plain Backspaces without any bait character.
+    /// VI: AF1 — ứng dụng thường giữ Backspace thuần, không có ký tự mồi.
+    #[test]
+    fn af1_no_bait_keeps_plain_backspaces() {
+        let mut first = None;
+        let outcome = send_backspaces_with_bait(1, None, |batch| {
+            first = Some(input_fields(&batch[0]));
+            recording_batch(batch)
+        });
+        assert_eq!(outcome.expected, 2);
+        assert_eq!(first, Some((0x08, 0, 0)));
     }
 }

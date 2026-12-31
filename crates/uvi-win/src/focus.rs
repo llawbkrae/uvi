@@ -88,6 +88,22 @@ fn ascii_eq_ignore_case(class: &[u16], expected: &[u8]) -> bool {
             .all(|(&unit, &want)| u8::try_from(unit).is_ok_and(|b| b.eq_ignore_ascii_case(&want)))
 }
 
+/// EN: AF1 — Firefox top-level window class; its URL bar puts inline autofill in the text field.
+/// VI: AF1 — class cửa sổ cấp cao Firefox; thanh địa chỉ đưa gợi ý autofill thẳng vào ô văn bản.
+fn is_firefox_class(class: &[u16]) -> bool {
+    ascii_eq_ignore_case(class, b"MozillaWindowClass")
+}
+
+/// EN: AF1 — executable basename is `firefox.exe` (excludes Thunderbird and other Mozilla apps).
+/// VI: AF1 — tên file thực thi là `firefox.exe` (loại Thunderbird và ứng dụng Mozilla khác).
+fn is_firefox_exe_name(path: &[u16]) -> bool {
+    let start = path
+        .iter()
+        .rposition(|&unit| unit == u16::from(b'\\') || unit == u16::from(b'/'))
+        .map_or(0, |index| index + 1);
+    ascii_eq_ignore_case(&path[start..], b"firefox.exe")
+}
+
 /// EN: True only for classic Win32 text control classes: `Edit` and the common `RichEdit*`
 /// EN: variants (case-insensitive). Other/custom classes stay Unknown (default-deny).
 /// VI: Chỉ đúng với class control văn bản Win32 cổ điển: `Edit` và các biến thể `RichEdit*` phổ
@@ -285,6 +301,62 @@ pub fn foreground_info() -> ForegroundInfo {
     info
 }
 
+/// EN: AF1 — true when the foreground window is Firefox (`MozillaWindowClass`).
+/// VI: AF1 — đúng khi cửa sổ foreground là Firefox (`MozillaWindowClass`).
+pub fn foreground_is_firefox() -> bool {
+    // SAFETY: EN — read-only query of the foreground window; no handles are opened or kept.
+    // SAFETY: VI — chỉ đọc cửa sổ foreground; không mở hay giữ handle nào.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut class = [0u16; 64];
+    // SAFETY: EN — `class` is a valid writable buffer; the API copies at most its length.
+    // SAFETY: VI — `class` là bộ đệm ghi hợp lệ; API chỉ chép tối đa độ dài bộ đệm.
+    let len = unsafe { GetClassNameW(hwnd, &mut class) };
+    let Ok(len) = usize::try_from(len) else {
+        return false;
+    };
+    if !is_firefox_class(&class[..len.min(class.len())]) {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: EN — read-only query writing the process id into a local variable.
+    // SAFETY: VI — truy vấn chỉ đọc, ghi process id vào biến cục bộ.
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(std::ptr::from_mut(&mut pid))) };
+    tid != 0 && process_is_firefox(pid)
+}
+
+/// EN: AF1 — checks the process basename without heap allocation; any error means not Firefox.
+/// VI: AF1 — kiểm tra tên tiến trình không cấp phát heap; lỗi bất kỳ nghĩa là không phải Firefox.
+fn process_is_firefox(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: EN — opens a read-only limited handle, copies into a bounded buffer, closes it.
+    // SAFETY: VI — mở handle chỉ đọc có giới hạn quyền, chép vào bộ đệm có biên rồi đóng handle.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut buf = [0u16; 512];
+        let mut len = u32::try_from(buf.len()).unwrap_or(0);
+        let ok = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            std::ptr::from_mut(&mut len),
+        )
+        .is_ok();
+        let _ = CloseHandle(process);
+        if !ok {
+            return false;
+        }
+        let n = usize::try_from(len).unwrap_or(0).min(buf.len());
+        is_firefox_exe_name(&buf[..n])
+    }
+}
+
 /// EN: Last foreground window/focus observed by `observe_foreground` (message thread only).
 /// VI: Cửa sổ foreground/focus gần nhất được `observe_foreground` thấy (chỉ message thread).
 static LAST_HWND: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -444,5 +516,49 @@ mod tests {
         assert_eq!(wide_prefix(&buf, 3), "Win");
         assert_eq!(wide_prefix(&buf, -1), "");
         assert_eq!(wide_prefix(&buf, 99), "Win\0");
+    }
+
+    /// EN: AF1 — only the Firefox/Mozilla window class matches, ignoring ASCII case.
+    /// VI: AF1 — chỉ class cửa sổ Firefox/Mozilla khớp, không phân biệt hoa thường ASCII.
+    #[test]
+    fn af1_firefox_window_class_matches_ignore_case() {
+        for name in [
+            "MozillaWindowClass",
+            "mozillawindowclass",
+            "MOZILLAWINDOWCLASS",
+        ] {
+            assert!(is_firefox_class(&wide(name)), "{name}");
+        }
+        for name in [
+            "",
+            "Chrome_WidgetWin_1",
+            "MozillaWindowClas",
+            "MozillaWindowClassX",
+            "MozillaWindowClass\0",
+        ] {
+            assert!(!is_firefox_class(&wide(name)), "{name}");
+        }
+    }
+
+    /// EN: AF1 — only the `firefox.exe` basename matches, with either slash style.
+    /// VI: AF1 — chỉ tên file `firefox.exe` khớp, với cả hai kiểu dấu gạch chéo.
+    #[test]
+    fn af1_firefox_exe_name_matches_only_firefox() {
+        for path in [
+            r"C:\Example App\firefox.exe",
+            r"D:/Example Dir/FIREFOX.EXE",
+            "firefox.exe",
+        ] {
+            assert!(is_firefox_exe_name(&wide(path)), "{path}");
+        }
+        for path in [
+            "",
+            r"C:\Example App\thunderbird.exe",
+            r"C:\Example App\firefox.exe.bak",
+            r"C:\Example App\notfirefox.exe",
+            r"C:\Example App\waterfox.exe",
+        ] {
+            assert!(!is_firefox_exe_name(&wide(path)), "{path}");
+        }
     }
 }
