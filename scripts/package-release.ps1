@@ -45,7 +45,7 @@ try {
         throw "Khong doc duoc version tu [workspace.package] trong Cargo.toml."
     }
     if ($version -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') {
-        throw "Version khong hop le cho ten artefact: $version"
+        throw "Version khong hop le cho ten artifact: $version"
     }
 
     if (-not $SkipBuild) {

@@ -2,14 +2,14 @@
 target/
 **/target/
 
-# log / artefact của app
+# log / artifact của app
 *.log
 replay.log
 p0-report.txt
 p0-output.txt
 target-diag*/
 
-# Artefact đóng gói phát hành (dist/ do scripts/package-release.ps1 tạo)
+# Artifact đóng gói phát hành (dist/ do scripts/package-release.ps1 tạo)
 dist/
 
 # Cong cu do cuc bo trong spike/: khong theo doi trong git
